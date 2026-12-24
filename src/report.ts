@@ -1,0 +1,65 @@
+import { groups, type Settings, type Card } from "./filter.ts";
+export function emptyReport(
+  state:
+    "loading" | "away" | "original" | "empty" | "error" | "ready" | "offline",
+) {
+  return {
+    state,
+    scanned: 0,
+    matched: 0,
+    hidden: 0,
+    revealed: false,
+    reasons: {} as Record<string, number>,
+    fields: {} as Record<string, number>,
+    totals: {} as Record<string, number>,
+    missing: [] as string[],
+  };
+}
+export type Report = ReturnType<typeof emptyReport>;
+export function coverage(report: Report, s: Settings, cards: Card[]) {
+  const fields: [keyof Card, string, boolean][] = [
+    ["views", "播放量", !!s.minViews],
+    ["seconds", "时长", !!(s.minSeconds || s.maxSeconds)],
+    ["level", "等级", !!s.minLevel],
+    ...groups.map(
+      (g) =>
+        [g.field, g.label, !!s[g.key].trim()] as [keyof Card, string, boolean],
+    ),
+  ];
+  for (const [field, label, active] of fields) {
+    const eligible = [
+      "views",
+      "seconds",
+      "level",
+      "category",
+      "channel",
+    ].includes(field)
+      ? cards.filter((c) => !c.ad && !c.live)
+      : cards;
+    const count = eligible.filter((c) => c[field] != null).length;
+    report.totals[label] = eligible.length;
+    report.fields[label] = count;
+    if (active && s.enabled && count < eligible.length)
+      report.missing.push(`${label} ${count}/${eligible.length}`);
+  }
+}
+export function status(r: Report) {
+  switch (r.state) {
+    case "offline":
+      return "未连接到当前标签页";
+    case "away":
+      return "当前不是 B 站首页";
+    case "original":
+      return "官方原版 · 不过滤";
+    case "loading":
+      return "正在识别首页";
+    case "error":
+      return "读取配置或处理页面失败";
+    case "empty":
+      return "未识别到推荐卡片";
+  }
+  if (r.revealed) return "正在临时显示";
+  if (r.hidden < r.matched) return "有命中未隐藏";
+  if (r.missing.length) return "部分规则缺少数据";
+  return r.hidden ? "已隐藏命中卡片" : "已扫描 · 暂无命中";
+}

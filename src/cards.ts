@@ -1,8 +1,28 @@
 import { duration, views, type Card } from "./filter.ts";
 export const cells =
-  ".feed-card,.bili-feed-card,.bili-video-card.is-rcmd,.bili-live-card,.floor-single-card";
-export const feeds =
-  ".recommended-container_floor-aside .container, .recommended-container .container, .bili-feed4-layout .container, .bili-feed4-layout, .recommended-container_floor-aside, .recommend-container, .feed2 .container, .container:has(> .feed-card, > .bili-video-card.is-rcmd, > .bili-feed-card)";
+  ".feed-card,.bili-feed-card,.bili-video-card,.bili-live-card,.floor-single-card";
+const area =
+  ".recommended-container_floor-aside,.recommended-container,.bili-feed4-layout,.recommend-container,.feed2,.container";
+export function outer(node: Element) {
+  return (
+    node.closest<HTMLElement>(".feed-card") ??
+    node.closest<HTMLElement>(".bili-feed-card,.floor-single-card") ??
+    node.closest<HTMLElement>(cells)
+  );
+}
+export function discover() {
+  const result = new Set<HTMLElement>();
+  for (const card of document.querySelectorAll<HTMLElement>(cells)) {
+    if (card.closest(".recommended-swipe,.recommended-swipe-shim")) continue;
+    const el = outer(card)!;
+    if (
+      el.closest(area) ||
+      el.matches(".feed-card,.bili-feed-card,.bili-video-card.is-rcmd")
+    )
+      result.add(el);
+  }
+  return result;
+}
 export function extract(el: HTMLElement): Card {
   const card =
     el.querySelector<HTMLElement>(".bili-video-card,.bili-live-card") ?? el;
@@ -14,7 +34,10 @@ export function extract(el: HTMLElement): Card {
     );
   }
   function field(selector: string) {
-    return card.querySelector(selector)?.textContent?.trim() || undefined;
+    return (
+      card.querySelector(selector)?.textContent?.replace(/\s+/g, " ").trim() ||
+      undefined
+    );
   }
   function link(selector: string) {
     const a = card.querySelector<HTMLAnchorElement>(selector);
@@ -27,9 +50,6 @@ export function extract(el: HTMLElement): Card {
   }
   const author = link(
     'a.bili-video-card__info--owner, a[href*="space.bilibili.com/"]',
-  );
-  const video = link(
-    '.bili-video-card__info--tit a, a.bili-video-card__image--link, a[href*="/video/"]',
   );
   const badge = card
     .querySelector(
@@ -52,17 +72,13 @@ export function extract(el: HTMLElement): Card {
       ".bili-video-card__stats--item:first-child .bili-video-card__stats--text, .bili-video-card__stats--text",
     );
   return {
-    title: field(".bili-video-card__info--tit a, .bili-video-card__info--tit"),
+    title:
+      field(".bili-video-card__info--tit a") ||
+      field(".bili-video-card__info--tit"),
     author: field(".bili-video-card__info--author"),
     uid:
       author?.hostname === "space.bilibili.com"
-        ? author.pathname.match(/^\/(\d+)(?:\/|$)/)?.[1]
-        : undefined,
-    id:
-      video?.hostname === "www.bilibili.com"
-        ? video.pathname.match(
-            /^\/video\/(BV[\da-zA-Z]{10}|av\d+)(?:\/|$)/,
-          )?.[1]
+        ? author.pathname.match(/^\/([1-9]\d*)(?:\/|$)/)?.[1]
         : undefined,
     category:
       attr("data-rname") ||

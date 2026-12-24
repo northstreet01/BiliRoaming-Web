@@ -1,8 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { compile, defaults, validate, views, duration } from "../src/filter.ts";
-const check = (config, card) =>
-  compile({ ...defaults, ...config })(card).reason;
+import {
+  compile,
+  defaults,
+  validate,
+  views,
+  duration,
+  groups,
+  literal,
+} from "../src/filter.ts";
+const check = (config, card) => compile({ ...defaults, ...config })(card);
 const rule = {
   minLevel: 4,
   minViews: 10000,
@@ -49,43 +56,32 @@ test("门槛边界保留，任一条件命中即隐藏", () => {
     [{}, ""],
   ])
     assert.equal(check(rule, c), r);
-  assert.equal(check({ maxViews: 10000 }, { views: 10001 }), "播放量");
 });
-test("未知等级、分区默认放行，可选择严格，其他字段仍判定", () => {
+test("缺失字段放行，其余条件照常判断", () => {
   assert.equal(check(rule, {}), "");
   assert.equal(check(rule, { views: 0 }), "播放量");
-  assert.equal(check({ ...rule, hideUnknown: true }, { level: 6 }), "资料未知");
-  assert.equal(
-    check({ ...rule, hideUnknown: true }, { category: "财经", level: 5 }),
-    "",
-  );
-  assert.equal(check({ hideUnknown: true }, {}), "");
 });
-test("视频分区和 UID 等级分开标注，不传播到作者其他视频", () => {
-  const input = {
-    ...rule,
-    levels: "12：0\n15:5",
-    categories: "BV1xx411c7mD:动画",
-  };
-  assert.equal(check(input, { uid: "12" }), "UP 主等级");
-  assert.equal(check(input, { uid: "15", id: "BV1xx411c7mD" }), "分区");
-  assert.equal(check(input, { uid: "15", id: "av45" }), "");
-});
-test("推广优先，白名单覆盖一般规则，原版/暂停无效", () => {
-  const s = { ...rule, allow: "123", block: "123\n456" };
-  assert.equal(check(s, { uid: "123", views: 0 }), "");
-  assert.equal(check(s, { uid: "456" }), "UID");
-  assert.equal(check(s, { uid: "123", ad: true }), "推广");
+test("推广独立于净化开关，官方原版完全停用", () => {
+  const s = { ...rule, enabled: false };
+  assert.equal(check(s, { ad: true }), "推广");
+  assert.equal(check(s, { views: 1 }), "");
   assert.equal(check({ ...s, mode: "original" }, { ad: true }), "");
-  assert.equal(check({ ...s, enabled: false }, { ad: true }), "");
 });
-test("大小写不敏感、正则字符按文本、直播不套用视频门槛", () => {
-  const s = { ...rule, authors: "主播", titles: "X.Y", reasons: "关注" };
-  assert.equal(check(s, { title: "xay" }), "");
-  assert.equal(check(s, { title: "x.y" }), "标题");
-  assert.equal(check(s, { author: "主播一号" }), "UP 主名");
-  assert.equal(check(s, { reason: "已关注" }), "推荐理由");
-  assert.equal(check(s, { live: true, views: 2 }), "");
+test("三组正则独立；菜单添加的选项按字面转义", () => {
+  for (const g of groups.filter((g) => g.regex)) {
+    const s = { ...defaults, [g.regex]: true };
+    s[g.key] = literal(s, g, "[v1] A.B");
+    assert.equal(check(s, { [g.field]: "[v1] A.B" }), g.label);
+    assert.equal(check(s, { [g.field]: "[v1] AxB" }), "");
+  }
+});
+test("UID 精确匹配，直播不套用视频门槛", () => {
+  const s = { ...rule, block: "12", authors: "主播", reasons: "关注" };
+  assert.equal(check(s, { uid: "12" }), "UID");
+  assert.equal(check(s, { uid: "123" }), "");
+  assert.equal(check(s, { author: "主播一号" }), "UP 主");
+  assert.equal(check(s, { reason: "已关注" }), "推荐原因");
+  assert.equal(check(s, { live: true, views: 1 }), "");
 });
 test("拒绝错误配置", () => {
   for (const extra of [
@@ -93,11 +89,18 @@ test("拒绝错误配置", () => {
     { minLevel: -1 },
     { minViews: 1.2 },
     { minSeconds: 80, maxSeconds: 10 },
-    { levels: "123:9" },
-    { categories: "没有ID" },
-    { allow: "aaa" },
+    { block: "aaa" },
     { mode: "invalid" },
   ])
     assert.ok(validate({ ...defaults, ...extra }));
   assert.equal(validate({ ...defaults, ...rule }), "");
+});
+
+test("标题区分大小写，正则只在对应分组开启，错误正则不保存", () => {
+  assert.equal(check({ titles: "ABC" }, { title: "abc" }), "");
+  assert.equal(
+    check({ titles: "^游戏", titlesRegex: true }, { title: "游戏实况" }),
+    "标题",
+  );
+  assert.ok(validate({ ...defaults, authors: "[", authorsRegex: true }));
 });

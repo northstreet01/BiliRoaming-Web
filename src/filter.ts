@@ -5,20 +5,19 @@ export const defaults = {
   ads: true,
   live: false,
   minViews: 0,
-  maxViews: 0,
+
   minLevel: 0,
   minSeconds: 0,
   maxSeconds: 0,
-  hideUnknown: false,
+  titlesRegex: false,
+  reasonsRegex: false,
+  authorsRegex: false,
   zones: "",
   channels: "",
   titles: "",
   authors: "",
   reasons: "",
   block: "",
-  allow: "",
-  levels: "",
-  categories: "",
 };
 export type Settings = typeof defaults;
 export type Card = {
@@ -26,7 +25,6 @@ export type Card = {
   seconds?: number;
   level?: number;
   uid?: string;
-  id?: string;
   category?: string;
   channel?: string;
   title?: string;
@@ -43,7 +41,7 @@ export const lines = (s: string) => [
       .filter(Boolean),
   ),
 ];
-const words = (s: string) => lines(s.toLowerCase());
+
 export function views(text: string) {
   const match = text
     .trim()
@@ -75,80 +73,70 @@ export function validate(s: Settings) {
   }
   if (s.minLevel > 6 || s.columns < 3 || s.columns > 7)
     return "等级为 0–6，列数为 3–7";
-  if (s.maxViews && s.maxViews < s.minViews)
-    return "最高播放量不能小于最低播放量";
   if (s.maxSeconds && s.maxSeconds < s.minSeconds)
     return "最长时长不能小于最短时长";
-  if (lines(s.block + "\n" + s.allow).some((v) => !/^[1-9]\d*$/.test(v)))
-    return "UP 主名单每行只填一个数字 UID";
-  if (lines(s.levels).some((v) => !/^[1-9]\d*\s*[:：]\s*[0-6]$/.test(v)))
-    return "等级补充格式：数字 UID:等级（0–6）";
-  if (
-    lines(s.categories).some(
-      (v) => !/^(BV[\da-zA-Z]{10}|av[1-9]\d*)\s*[:：]\s*[^\s:：].*$/.test(v),
-    )
-  )
-    return "分区补充格式：视频 BV 号或 av 号:分区名";
+  if (lines(s.block).some((v) => !/^[1-9]\d*$/.test(v)))
+    return "UID 只能填写正整数";
+  for (const g of groups)
+    if (g.regex && s[g.regex]) {
+      try {
+        for (const term of lines(s[g.key])) new RegExp(term);
+      } catch {
+        return `${g.label}的正则表达式无效`;
+      }
+    }
   return "";
 }
-function pairs(s: string) {
-  return new Map(
-    lines(s).map((row) => {
-      const i = row.search(/[:：]/);
-      return [row.slice(0, i).trim(), row.slice(i + 1).trim()];
-    }),
-  );
+export const groups = [
+  { key: "titles", field: "title", label: "标题", regex: "titlesRegex" },
+  { key: "reasons", field: "reason", label: "推荐原因", regex: "reasonsRegex" },
+  { key: "block", field: "uid", label: "UID", regex: null },
+  { key: "authors", field: "author", label: "UP 主", regex: "authorsRegex" },
+  { key: "zones", field: "category", label: "分区", regex: null },
+  { key: "channels", field: "channel", label: "频道", regex: null },
+] as const;
+export type Group = (typeof groups)[number];
+export function literal(s: Settings, g: Group, value: string) {
+  return g.regex && s[g.regex]
+    ? value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    : value;
 }
 export function compile(s: Settings) {
-  const allow = new Set(lines(s.allow)),
-    block = new Set(lines(s.block));
-  const levels = pairs(s.levels),
-    zones = pairs(s.categories);
-  const active = s.mode !== "original" && s.enabled;
-  const checks = [
-    ["category", "分区", words(s.zones)],
-    ["channel", "频道", words(s.channels)],
-    ["title", "标题", words(s.titles)],
-    ["author", "UP 主名", words(s.authors)],
-    ["reason", "推荐理由", words(s.reasons)],
-  ] as const;
-  return (c: Card) => {
-    const knownLevel =
-      c.uid && levels.has(c.uid) ? Number(levels.get(c.uid)) : c.level;
-    const category = (c.id && zones.get(c.id)) || c.category;
-    const data = { ...c, level: knownLevel, category };
-    const reason = () => {
-      if (!active) return "";
-      if (s.ads && c.ad) return "推广";
-      if (c.uid && allow.has(c.uid)) return "";
-      if (c.uid && block.has(c.uid)) return "UID";
-      if (c.live && s.live) return "直播";
-      if (!c.live && !c.ad) {
-        if (
-          c.views != null &&
-          (c.views < s.minViews || (s.maxViews && c.views > s.maxViews))
-        )
-          return "播放量";
-        if (
-          c.seconds != null &&
-          (c.seconds < s.minSeconds ||
-            (s.maxSeconds && c.seconds > s.maxSeconds))
-        )
-          return "时长";
-        if (knownLevel != null && knownLevel < s.minLevel) return "UP 主等级";
-        if (
-          s.hideUnknown &&
-          ((s.minLevel && knownLevel == null) ||
-            (checks[0][2].length && !category))
-        )
-          return "资料未知";
-      }
-      for (const [key, label, terms] of checks) {
-        const value = data[key]?.toLowerCase();
-        if (value && terms.some((t) => value.includes(t))) return label;
-      }
-      return "";
+  const checks = groups.map((g) => {
+    const terms = lines(s[g.key]);
+    const patterns =
+      g.regex && s[g.regex] ? terms.map((x) => new RegExp(x)) : null;
+    const exact = g.field === "uid" ? new Set(terms) : null;
+    return (c: Card) => {
+      const v = c[g.field];
+      return v &&
+        (exact
+          ? exact.has(v)
+          : patterns
+            ? patterns.some((r) => r.test(v))
+            : terms.some((t) => v.includes(t)))
+        ? g.label
+        : "";
     };
-    return { reason: reason(), level: knownLevel, category };
+  });
+  return (c: Card) => {
+    if (s.mode === "original") return "";
+    if (s.ads && c.ad) return "推广";
+    if (!s.enabled) return "";
+    if (c.live && s.live) return "直播";
+    if (!c.live && !c.ad) {
+      if (c.views != null && c.views < s.minViews) return "播放量";
+      if (
+        c.seconds != null &&
+        (c.seconds < s.minSeconds || (s.maxSeconds && c.seconds > s.maxSeconds))
+      )
+        return "时长";
+      if (c.level != null && c.level < s.minLevel) return "UP 主等级";
+    }
+    for (const check of checks) {
+      const hit = check(c);
+      if (hit) return hit;
+    }
+    return "";
   };
 }

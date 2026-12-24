@@ -1,203 +1,235 @@
 import { compile, defaults, type Card } from "./filter.ts";
 import { load } from "./storage.ts";
-import { feeds, cells, extract } from "./cards.ts";
+import { cells, discover, extract, outer } from "./cards.ts";
+import { attach, detach, tag, cleanup, invalidate } from "./menu.ts";
+import { coverage, emptyReport, status } from "./report.ts";
 let settings = { ...defaults },
   decide = compile(settings),
-  revealed = false;
-let frame = 0,
+  report = emptyReport("loading");
+let revealed = false,
+  frame = 0,
   serial = 0;
-const hidden = "brw-filtered",
-  grid = "brw-grid";
 const cards = new Map<HTMLElement, Card>();
-const dirty = new Set<HTMLElement>();
+const buttons = new Map<HTMLElement, HTMLButtonElement>();
 const grids = new Set<HTMLElement>();
-const bar = document.createElement("div");
-bar.className = "brw-bar";
-function part<K extends keyof HTMLElementTagNameMap>(tag: K, text = "") {
-  const el = document.createElement(tag);
-  el.textContent = text;
-  bar.append(el);
-  return el;
-}
-part("strong", "推荐筛选");
-const summary = part("span"),
-  coverage = part("span"),
-  toggle = part("button");
-const nav = part("nav");
+const dirty = new Set<HTMLElement>();
+const bar = tag("div", "", "brw-bar");
+const title = tag("strong", "漫游屏蔽"),
+  counts = tag("span"),
+  warning = tag("span", "", "brw-warn"),
+  details = tag("div", "", "brw-details");
+const toggle = tag("button"),
+  expand = tag("button", "查看详情");
+const nav = tag("nav");
 for (const [name, path] of [
   ["热门", "/v/popular/all"],
   ["动态", "https://t.bilibili.com/"],
   ["稍后再看", "/watchlater/list"],
 ]) {
-  const link = document.createElement("a");
-  link.textContent = name;
+  const link = tag("a", name);
   link.href = path;
   nav.append(link);
 }
-const detail = part("small");
+bar.append(title, counts, warning, nav, toggle, expand, details);
+details.hidden = true;
+expand.onclick = () => {
+  details.hidden = !details.hidden;
+  expand.textContent = details.hidden ? "查看详情" : "收起详情";
+};
 toggle.onclick = () => {
   revealed = !revealed;
   schedule();
 };
+function clearGrid(el: HTMLElement) {
+  el.classList.remove("brw-grid");
+  el.style.removeProperty("--brw-cols");
+  grids.delete(el);
+}
+function clearCard(el: HTMLElement) {
+  el.classList.remove("brw-filtered");
+  const btn = buttons.get(el);
+  if (btn) detach(btn);
+  buttons.delete(el);
+  cards.delete(el);
+}
 function reset() {
-  for (const el of cards.keys()) el.classList.remove(hidden);
+  for (const el of cards.keys()) clearCard(el);
   for (const el of grids) clearGrid(el);
   bar.remove();
-  cards.clear();
-  grids.clear();
+  cleanup();
   dirty.clear();
   revealed = false;
 }
-function clearGrid(el: HTMLElement) {
-  el.classList.remove(grid);
-  el.style.removeProperty("--brw-cols");
-}
-function onHome() {
-  return location.pathname === "/" && settings.mode !== "original";
-}
+const home = () => ["/", "/index.html"].includes(location.pathname);
 function setText(el: HTMLElement, value: string) {
   if (el.textContent !== value) el.textContent = value;
 }
 function render() {
-  if (!onHome()) {
-    reset();
-    return;
-  }
-  const roots = Array.from(
-    document.querySelectorAll<HTMLElement>(feeds),
-  ).filter((r) => r.querySelector(`:scope > :is(${cells})`));
-  if (!roots.length) {
-    reset();
-    return;
-  }
-  const mounted = new Set<HTMLElement>();
-  const custom = settings.mode === "custom";
-  for (const root of roots) {
-    for (const child of root.querySelectorAll<HTMLElement>(
-      `:scope > :is(${cells})`,
-    )) {
-      mounted.add(child);
-      if (!cards.has(child) || dirty.has(child))
-        cards.set(child, extract(child));
+  if (!home() || settings.mode === "original") return;
+  const mounted = discover(),
+    roots = new Set<HTMLElement>();
+  for (const el of cards.keys()) if (!mounted.has(el)) clearCard(el);
+  for (const el of mounted) {
+    if (!cards.has(el) || dirty.has(el)) {
+      const c = extract(el);
+      // Skip skeletons, blank floor slots and recycled placeholders.
+      if (!c.title && !c.author && !c.ad && !c.live) {
+        if (cards.has(el)) clearCard(el);
+        continue;
+      }
+      const old = cards.get(el),
+        btn = buttons.get(el);
+      if (
+        btn &&
+        old &&
+        (old.uid !== c.uid || old.title !== c.title || old.author !== c.author)
+      )
+        invalidate(btn);
+      cards.set(el, c);
     }
-    if (custom) {
+    if (el.parentElement) roots.add(el.parentElement);
+  }
+  dirty.clear();
+  const custom = settings.mode === "custom";
+  for (const el of grids) if (!custom || !roots.has(el)) clearGrid(el);
+  if (custom)
+    for (const root of roots) {
+      if (
+        !root.matches(
+          ".container,.bili-feed4-layout,.recommend-container,.recommended-container",
+        ) &&
+        root.querySelectorAll(`:scope > :is(${cells})`).length < 2
+      )
+        continue;
       grids.add(root);
-      root.classList.add(grid);
+      root.classList.add("brw-grid");
       root.style.setProperty("--brw-cols", String(settings.columns));
     }
+  if (!cards.size) {
+    report = emptyReport("empty");
+    bar.remove();
+    return;
   }
-  for (const el of grids)
-    if (!custom || !roots.includes(el)) {
-      clearGrid(el);
-      grids.delete(el);
-    }
-  dirty.clear();
-  let total = 0,
-    levels = 0,
-    zones = 0,
-    plays = 0,
-    count = 0;
-  const reasons = new Map<string, number>();
+  const result = emptyReport("ready");
+  result.scanned = cards.size;
+  result.revealed = revealed;
+  const matched: HTMLElement[] = [];
   for (const [el, c] of cards) {
-    if (!mounted.has(el)) {
-      el.classList.remove(hidden);
-      cards.delete(el);
+    const reason = decide(c);
+    el.classList.toggle("brw-filtered", !!reason && !revealed);
+    if (reason) {
+      matched.push(el);
+      result.reasons[reason] = (result.reasons[reason] ?? 0) + 1;
+    }
+    let btn = buttons.get(el);
+    if (!settings.enabled || (!c.title && !c.uid && !c.author)) {
+      if (btn) {
+        detach(btn);
+        buttons.delete(el);
+      }
       continue;
     }
-    const hit = decide(c);
-    if (!c.ad && !c.live) {
-      total++;
-      if (hit.level != null) levels++;
-      if (hit.category) zones++;
-      if (c.views != null) plays++;
+    if (!btn || !el.contains(btn)) {
+      if (btn) detach(btn);
+      btn = attach(el, () => cards.get(el));
+      buttons.set(el, btn);
     }
-    el.classList.toggle(hidden, !!hit.reason && !revealed);
-    if (hit.reason) {
-      count++;
-      reasons.set(hit.reason, (reasons.get(hit.reason) ?? 0) + 1);
-    }
+    btn.parentElement?.classList.add("brw-host");
+    const mark = revealed && reason;
+    btn.classList.toggle("brw-hit", !!mark);
+    setText(btn, mark ? `命中 · ${mark}` : "•••");
   }
-  const root = roots[0];
+  result.matched = matched.length;
+  // Read after all writes. A site's !important style can override the extension.
+  if (!revealed)
+    result.hidden = matched.filter(
+      (el) => getComputedStyle(el).display === "none",
+    ).length;
+  coverage(result, settings, [...cards.values()]);
+  report = result;
+  const root = roots.values().next().value!;
   if (bar.nextElementSibling !== root) root.before(bar);
-  bar.classList.toggle("brw-custom", custom);
   nav.hidden = !custom;
   setText(
-    summary,
-    !settings.enabled
-      ? "过滤已暂停"
-      : `${revealed ? "命中" : "已隐藏"} ${count} / ${cards.size}`,
+    title,
+    settings.enabled ? "漫游屏蔽" : settings.ads ? "仅去推广" : "过滤已暂停",
   );
   setText(
-    coverage,
-    `识别：播放 ${plays}/${total} · 等级 ${levels}/${total} · 分区 ${zones}/${total}`,
+    counts,
+    `扫描 ${result.scanned}　命中 ${result.matched}　已隐藏 ${result.hidden}`,
   );
-  toggle.hidden = !count && !revealed;
-  setText(toggle, revealed ? "恢复过滤" : "暂时显示");
-  const misses = [];
-  if (settings.minLevel && levels < total) misses.push("等级");
-  if (settings.zones.trim() && zones < total) misses.push("分区");
-  const labels = Array.from(reasons, ([name, n]) => `${name} ${n}`);
-  if (misses.length && settings.enabled)
-    labels.push(
-      `${misses.join("、")}有缺失，${settings.hideUnknown ? "按未知隐藏" : "缺失项跳过"}`,
-    );
-  setText(detail, labels.join("  ·  "));
-  detail.hidden = !labels.length;
+  const miss = result.missing.length
+    ? `字段识别不足：${result.missing.join("、")}`
+    : "";
+  setText(
+    warning,
+    revealed || result.hidden < result.matched ? status(result) : miss,
+  );
+  warning.hidden = !warning.textContent;
+  toggle.hidden = !revealed && !result.matched;
+  setText(toggle, revealed ? "恢复过滤" : "临时显示");
+  const reasons = Object.entries(result.reasons)
+    .map(([k, n]) => `${k} ${n}`)
+    .join(" · ");
+  const fields = Object.entries(result.fields)
+    .map(([k, n]) => `${k} ${n}/${result.totals[k]}`)
+    .join("　");
+  setText(
+    details,
+    `${reasons ? "命中原因：" + reasons : "尚未命中规则"}\n字段识别：${fields}\n缺失字段跳过对应条件。鼠标移到封面左上角，点 ••• 添加屏蔽。`,
+  );
+}
+function run() {
+  observer.disconnect();
+  try {
+    render();
+  } catch {
+    reset();
+    report = emptyReport("error");
+  } finally {
+    watch();
+  }
 }
 function schedule() {
   if (!frame)
     frame = requestAnimationFrame(() => {
       frame = 0;
-      try {
-        render();
-      } catch {
-        reset();
-      }
+      run();
     });
 }
 const observer = new MutationObserver((records) => {
-  if (!onHome()) {
-    if (bar.isConnected) schedule();
-    return;
-  }
   let update = false;
-  for (const record of records) {
+  for (const r of records) {
     const node =
-      record.target instanceof Element
-        ? record.target
-        : record.target.parentElement;
-    if (!node || bar.contains(node)) continue;
-    const el = node.closest<HTMLElement>(cells);
+      r.target instanceof Element ? r.target : r.target.parentElement;
+    if (!node || node.closest(".brw-bar,.brw-menu,.brw-toast,.brw-more"))
+      continue;
+    const el = outer(node);
     if (el) {
-      dirty.add(el.closest<HTMLElement>(".feed-card,.bili-feed-card") ?? el);
+      dirty.add(el);
       update = true;
     } else if (
-      record.type === "childList" &&
-      (grids.has(node as HTMLElement) ||
-        node.matches(feeds) ||
-        [...record.addedNodes, ...record.removedNodes].some(
-          (n) =>
-            n instanceof Element &&
-            (n === bar ||
-              n.matches(feeds) ||
-              n.matches(cells) ||
-              n.querySelector(feeds)),
-        ))
+      cards.has(node as HTMLElement) ||
+      (r.attributeName === "class" && node.querySelector(cells)) ||
+      [...r.addedNodes, ...r.removedNodes].some(
+        (n) =>
+          n instanceof Element &&
+          (n === bar || n.matches(cells) || n.querySelector(cells)),
+      )
     )
       update = true;
   }
   if (update) schedule();
 });
-function navigate() {
-  observer.disconnect();
-  reset();
-  if (onHome()) {
+function watch() {
+  if (home() && settings.mode !== "original")
     observer.observe(document.body, {
       childList: true,
       subtree: true,
       characterData: true,
       attributes: true,
       attributeFilter: [
+        "class",
         "href",
         "title",
         "data-rname",
@@ -208,29 +240,55 @@ function navigate() {
         "data-play-count",
       ],
     });
+}
+function navigate() {
+  observer.disconnect();
+  cancelAnimationFrame(frame);
+  frame = 0;
+  reset();
+  report = emptyReport(
+    !home() ? "away" : settings.mode === "original" ? "original" : "loading",
+  );
+  if (report.state === "loading") {
+    watch();
     schedule();
   }
 }
 async function refresh() {
   const token = ++serial;
   try {
-    const s = await load();
+    const next = await load();
     if (token !== serial) return;
-    settings = s;
-    decide = compile(s);
-    navigate();
+    const changed = settings.mode !== next.mode;
+    settings = next;
+    decide = compile(settings);
+    if (changed || report.state !== "ready") navigate();
+    else schedule();
   } catch {
     if (token === serial) {
       observer.disconnect();
+      cancelAnimationFrame(frame);
+      frame = 0;
       reset();
+      report = emptyReport("error");
     }
   }
 }
+chrome.runtime.onMessage.addListener((m, _, respond) => {
+  if (m?.type !== "brw-status" && m?.type !== "brw-reveal") return;
+  if (report.state === "ready") {
+    if (m.type === "brw-reveal") revealed = !revealed;
+    run();
+  }
+  respond(report);
+});
 chrome.storage.onChanged.addListener((_, area) => {
   if (area === "local") void refresh();
 });
 window.addEventListener("popstate", navigate);
-window.addEventListener("pageshow", navigate);
+window.addEventListener("pageshow", (e) => {
+  if (e.persisted) void refresh();
+});
 (window as Window & { navigation?: EventTarget }).navigation?.addEventListener(
   "currententrychange",
   navigate,

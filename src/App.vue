@@ -1,77 +1,158 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from "vue";
-import { defaults, validate, type Settings } from "./filter.ts";
-import { load, keys } from "./storage.ts";
+import { computed, onMounted, onUnmounted, ref } from "vue";
+import {
+  defaults,
+  groups,
+  lines,
+  type Settings,
+  type Group,
+} from "./filter.ts";
+import { load, save, edit } from "./storage.ts";
+import { emptyReport, status } from "./report.ts";
 const popup = location.pathname === "/popup.html";
-const s = reactive({ ...defaults });
-
+const s = ref({ ...defaults }),
+  loaded = ref(false),
+  notice = ref(""),
+  error = ref(""),
+  legacy = ref(false);
+const report = ref(emptyReport("loading"));
 const modes = [
   ["original", "官方原版"],
   ["enhanced", "原版增强"],
   ["custom", "自定义网格"],
 ] as const;
-const lists = [
-  ["zones", "屏蔽分区", "例如：游戏"],
-  ["channels", "屏蔽频道", "例如：单机游戏"],
-  ["titles", "标题关键词", "例如：营销号"],
-  ["reasons", "推荐理由", "例如：已关注"],
-  ["authors", "UP 主名称包含", "例如：某工作室"],
-  ["block", "屏蔽 UID", "每行一个数字 UID"],
-  ["allow", "放行 UID", "优先于普通屏蔽规则"],
+const limits = [
+  ["minViews", "最低播放量", "次"],
+  ["minSeconds", "最短时长", "秒"],
+  ["maxSeconds", "最长时长", "秒"],
 ] as const;
-const groups = [
-  ["threshold", "数值门槛"],
-  ["filters", "分区与名单"],
-  ["labels", "本地补充"],
-] as const;
-const status = ref(""),
-  loaded = ref(false),
-  saving = ref(false);
-const dirty = computed(() => JSON.stringify(s) !== JSON.stringify(base.value));
-const base = ref({ ...defaults });
-const active = computed(() => s.mode !== "original" && s.enabled);
-function sync(v: Settings) {
-  Object.assign(s, v);
-  base.value = { ...v };
+const group = ref<Group>(groups[0]),
+  draft = ref(""),
+  editing = ref<string>(),
+  input = ref<HTMLInputElement>();
+const items = computed(() => lines(s.value[group.value.key]));
+const total = computed(() =>
+  groups.reduce((n, g) => n + lines(s.value[g.key]).length, 0),
+);
+const reason = computed(() =>
+  Object.entries(report.value.reasons)
+    .map(([k, n]) => `${k} ${n}`)
+    .join("　"),
+);
+const help = computed(
+  () =>
+    ({
+      offline: "请打开 B 站首页。若已打开，重新加载扩展后刷新网页。",
+      away: "请回到 www.bilibili.com 首页查看过滤结果。",
+      empty: "等待推荐加载。若卡片已出现，请刷新首页检查页面适配。",
+      loading: "正在连接当前标签页…",
+      error: "请刷新首页，检查本机设置。",
+      original: "选择原版增强或自定义网格后才会处理卡片。",
+      ready: "",
+    })[report.value.state],
+);
+let interval = 0,
+  timer = 0;
+async function query(type = "brw-status") {
+  try {
+    const [tab] = await chrome.tabs.query({
+      active: true,
+      currentWindow: true,
+    });
+    if (!tab.id) throw Error();
+    const r = await chrome.tabs.sendMessage(tab.id, { type });
+    if (!r?.state) throw Error();
+    report.value = r;
+  } catch {
+    report.value = emptyReport("offline");
+  }
 }
 async function read() {
   try {
-    sync(await load());
+    s.value = await load();
     loaded.value = true;
   } catch {
-    status.value = "读取配置失败，已保留原设置。";
+    error.value = "无法读取本机规则，请检查扩展。";
   }
 }
-onMounted(read);
-chrome.storage.onChanged.addListener((_, area) => {
-  if (area === "local" && !saving.value && !dirty.value) void read();
-});
-async function save() {
-  if (!loaded.value || saving.value) return;
-  status.value = validate(s);
-  if (status.value) return;
-  saving.value = true;
-  try {
-    const delta = Object.fromEntries(
-      keys
-        .filter(
-          (k) => s[k as keyof Settings] !== base.value[k as keyof Settings],
-        )
-        .map((k) => [k, s[k as keyof Settings]]),
-    );
-    await chrome.storage.local.set(delta);
-    sync(await load());
-    status.value = "已保存到本机";
-  } catch {
-    status.value = "保存失败，请重试";
-  } finally {
-    saving.value = false;
+onMounted(async () => {
+  await read();
+  if (popup) {
+    void query();
+    interval = window.setInterval(() => query(), 1300);
+  } else {
+    const old = await chrome.storage.local.get([
+      "allow",
+      "maxViews",
+      "levels",
+      "categories",
+      "hideUnknown",
+    ]);
+    legacy.value = Object.values(old).some(Boolean);
   }
+});
+onUnmounted(() => clearInterval(interval));
+chrome.storage.onChanged.addListener((_, area) => {
+  if (area === "local") void read();
+});
+async function action(fn: () => Promise<unknown>, message: string) {
+  error.value = "";
+  notice.value = "";
+  clearTimeout(timer);
+  try {
+    await fn();
+    await read();
+    notice.value = message;
+    timer = window.setTimeout(() => (notice.value = ""), 2400);
+    return true;
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : "保存失败";
+    return false;
+  }
+}
+async function change(delta: Partial<Settings>) {
+  await action(() => save(delta), "已保存到本机");
+}
+async function number(key: keyof Settings, e: Event) {
+  const el = e.target as HTMLInputElement;
+  await change({ [key]: Number(el.value) });
+  el.value = String(s.value[key] || "");
+}
+function select(g: Group) {
+  group.value = g;
+  editing.value = undefined;
+  draft.value = "";
+  error.value = "";
+  input.value?.focus();
+}
+async function add() {
+  if (!draft.value.trim()) return;
+  const g = group.value;
+  if (
+    await action(
+      () => edit(g, draft.value, editing.value),
+      editing.value ? "已更新规则" : "已添加屏蔽",
+    )
+  )
+    select(g);
+}
+function modify(v: string) {
+  editing.value = v;
+  draft.value = v;
+  input.value?.focus();
+  input.value?.select();
+}
+async function remove(v: string) {
+  if (
+    (await action(() => edit(group.value, "", v), "已删除屏蔽")) &&
+    editing.value === v
+  )
+    select(group.value);
 }
 function reset() {
-  if (confirm("恢复所有默认值并清除本地名单？")) {
-    Object.assign(s, defaults);
-    void save();
+  if (confirm("恢复默认设置并清空六组屏蔽规则？")) {
+    select(groups[0]);
+    void change(defaults);
   }
 }
 function options() {
@@ -79,184 +160,293 @@ function options() {
 }
 </script>
 <template>
-  <div :class="{ popup }">
+  <div :class="popup ? 'popup' : 'settings'">
     <header>
       <div class="brand">
-        <svg width="35" height="35" viewBox="0 0 36 36" aria-hidden="true">
-          <rect width="36" height="36" rx="11" fill="#10635a" />
-          <path
-            d="M9 11h18M9 18h18M9 25h18"
-            stroke="white"
-            stroke-width="2"
-            stroke-linecap="round"
-          />
-          <g fill="#9df6ca" stroke="#10635a" stroke-width="2">
-            <circle cx="15" cy="11" r="4" />
-            <circle cx="22" cy="18" r="4" />
-            <circle cx="17" cy="25" r="4" />
-          </g></svg
-        >BiliRoaming <b>Web</b>
+        <img src="/icon-48.png" width="32" height="32" alt="" />BiliRoaming<span
+          >Web</span
+        >
       </div>
-      <small>仅本机</small>
+      <div class="switchRow">
+        净化推荐流<button
+          role="switch"
+          aria-label="净化推荐流"
+          :aria-checked="s.enabled"
+          :disabled="!loaded || s.mode === 'original'"
+          @click="change({ enabled: !s.enabled })"
+        ></button>
+      </div>
     </header>
-    <form @submit.prevent="save" @input="status = ''">
-      <aside v-if="!popup">
-        <p>首页偏好</p>
-        <a v-for="[id, label] in groups" :href="'#' + id" :key="id">{{
-          label
-        }}</a>
-        <hr />
-        <small>只处理推荐卡片，不向外部服务查询用户或视频信息。</small>
-      </aside>
-      <article>
-        <div class="row">
-          <h1>推荐过滤</h1>
-          <label class="switch"
-            ><input type="checkbox" v-model="s.enabled" />{{
-              active
-                ? "已启用"
-                : s.mode === "original"
-                  ? "原版不生效"
-                  : "已暂停"
-            }}</label
+    <div v-if="error" class="error" role="alert">{{ error }}</div>
+    <template v-if="popup">
+      <section class="summary">
+        <div class="eyebrow">当前标签页</div>
+        <h2>{{ status(report) }}</h2>
+        <p v-if="help">{{ help }}</p>
+        <div class="stats" v-else>
+          <div>
+            <b>{{ report.scanned }}</b
+            >已扫描
+          </div>
+          <div>
+            <b>{{ report.matched }}</b
+            >规则命中
+          </div>
+          <div>
+            <b>{{ report.hidden }}</b
+            >实际隐藏
+          </div>
+        </div>
+      </section>
+      <template v-if="report.state === 'ready'">
+        <p v-if="!s.enabled" class="hint">
+          {{ s.ads ? "推荐过滤已停用，仍单独去除推广。" : "推荐过滤已暂停。" }}
+        </p>
+        <div class="result">
+          <strong>命中原因</strong
+          ><button
+            v-if="report.matched || report.revealed"
+            class="link"
+            @click="query('brw-reveal')"
           >
+            {{ report.revealed ? "恢复过滤" : "临时显示" }}
+          </button>
+        </div>
+        <p>{{ reason || "没有卡片命中已开启的规则。" }}</p>
+        <div class="result">
+          <strong>字段识别</strong><small>可读取 / 普通视频</small>
+        </div>
+        <div
+          class="meter"
+          v-for="name in ['播放量', '分区', '等级']"
+          :key="name"
+        >
+          <span>{{ name }}</span
+          ><i
+            ><em
+              :style="{
+                width:
+                  (100 * report.fields[name]) / (report.totals[name] || 1) +
+                  '%',
+              }"
+            ></em></i
+          ><span>{{ report.fields[name] }} / {{ report.totals[name] }}</span>
+        </div>
+        <p class="hint" v-if="report.missing.length">
+          {{ report.missing.join("、") }}，缺失的卡片跳过对应条件。
+        </p>
+        <p v-else>缺少字段时跳过对应条件，不当作零。</p>
+      </template>
+      <button class="primary go" @click="options">
+        首页推送过滤器 <span>{{ total }} 条屏蔽　→</span>
+      </button>
+    </template>
+    <template v-else-if="loaded">
+      <div class="intro">
+        <div>
+          <h1>首页推送过滤器</h1>
+          <p>移到视频封面，点左上角「•••」即可添加漫游屏蔽。</p>
         </div>
         <div class="modes">
-          <label v-for="[key, text] in modes" :key="key"
-            ><input
-              type="radio"
-              name="mode"
-              v-model="s.mode"
-              :value="key"
-            /><span>{{ text }}</span></label
+          <button
+            v-for="[key, name] in modes"
+            :key="key"
+            :aria-pressed="key === s.mode"
+            @click="change({ mode: key })"
           >
+            {{ name }}
+          </button>
         </div>
-        <label v-if="s.mode === 'custom'" class="row"
-          >宽屏每行卡片<select v-model.number="s.columns">
-            <option v-for="n in [3, 4, 5, 6, 7]" :key="n">{{ n }}</option>
-          </select></label
-        >
-        <section id="threshold">
-          <div class="row" v-if="!popup">
-            <h2>数值门槛</h2>
-            <small>0 表示不限 · 边界值保留</small>
-          </div>
-          <div class="grid">
+      </div>
+      <p class="hint" v-if="s.mode === 'original' || !s.enabled">
+        {{
+          s.mode === "original"
+            ? "官方原版不会处理卡片。切换到原版增强即可使用过滤。"
+            : "净化推荐流已关闭，屏蔽规则暂不生效。去除推广独立开关不受影响。"
+        }}
+      </p>
+      <p v-if="legacy" class="hint">
+        已保留旧版数据。最高播放量、放行名单、手填资料与严格模式不再参与过滤。
+      </p>
+      <div class="columns">
+        <div class="side">
+          <section>
+            <h2>
+              <svg viewBox="0 0 24 24">
+                <path d="M4 7h6m4 0h6M4 17h10m4 0h2" />
+                <circle cx="12" cy="7" r="2.3" />
+                <circle cx="16" cy="17" r="2.3" /></svg
+              >推荐条件
+            </h2>
+            <label v-for="[key, name, unit] of limits" :key="key"
+              >{{ name
+              }}<span class="numeric"
+                ><input
+                  type="number"
+                  :aria-label="name"
+                  min="0"
+                  :value="s[key] || ''"
+                  placeholder="不限"
+                  @change="number(key, $event)"
+                  @keydown.enter="($event.target as HTMLInputElement).blur()"
+                />{{ unit }}</span
+              ></label
+            >
+            <div class="line"></div>
+            <div class="switchRow">
+              去除首页推广<button
+                role="switch"
+                aria-label="去除首页推广"
+                :aria-checked="s.ads"
+                @click="change({ ads: !s.ads })"
+              ></button>
+            </div>
+            <div class="switchRow">
+              屏蔽直播<button
+                role="switch"
+                aria-label="屏蔽直播"
+                :aria-checked="s.live"
+                @click="change({ live: !s.live })"
+              ></button>
+            </div>
+          </section>
+          <section class="extras">
+            <h2>网页扩展项</h2>
             <label
-              >最低播放量<input
-                type="number"
-                v-model.number="s.minViews"
-                min="0"
-                required
-            /></label>
-            <label
-              >UP 主最低等级<select v-model.number="s.minLevel">
-                <option v-for="n in 7" :key="n" :value="n - 1">
-                  {{ n === 1 ? "不限" : `Lv${n - 1} 及以上` }}
+              >UP 主最低等级<select
+                aria-label="UP 主最低等级"
+                :value="s.minLevel"
+                @change="number('minLevel', $event)"
+              >
+                <option value="0">不限</option>
+                <option v-for="n in 6" :key="n" :value="n">
+                  Lv{{ n }} 及以上
                 </option>
               </select></label
             >
-            <template v-if="!popup"
-              ><label
-                >最高播放量<input
-                  type="number"
-                  v-model.number="s.maxViews"
-                  min="0"
-                  required
-              /></label>
-              <div></div>
-              <label
-                >最低时长（秒）<input
-                  type="number"
-                  v-model.number="s.minSeconds"
-                  min="0"
-                  required /></label
-              ><label
-                >最高时长（秒）<input
-                  type="number"
-                  v-model.number="s.maxSeconds"
-                  min="0"
-                  required /></label
-            ></template>
-          </div>
-          <div class="checks">
-            <label><input type="checkbox" v-model="s.ads" />隐藏推广</label
-            ><label><input type="checkbox" v-model="s.live" />隐藏直播</label>
-          </div>
-          <label v-if="popup"
-            >屏蔽分区<textarea
-              rows="2"
-              placeholder="每行一个分区名"
-              v-model="s.zones"
-            ></textarea>
-          </label>
-          <p class="note">
-            首页可能不显示等级或分区。请查看首页识别数，{{
-              s.hideUnknown
-                ? "已开启隐藏未知项，可能清空推荐。"
-                : "缺失字段默认跳过，不按零值计算。"
-            }}
-          </p>
-          <label v-if="!popup" class="warning"
-            ><input
-              type="checkbox"
-              v-model="s.hideUnknown"
-            />启用等级或分区规则时，也隐藏对应资料未知的视频（可能隐藏全部）</label
-          >
-        </section>
-        <template v-if="!popup"
-          ><section id="filters">
-            <h2>分区与名单</h2>
-            <p>
-              每行一项。文字按包含匹配，不区分大小写。命中任一屏蔽条件即隐藏；放行
-              UID 不豁免推广。
-            </p>
-            <div class="grid">
-              <label v-for="[key, name, hint] in lists" :key="key"
-                >{{ name
-                }}<textarea
-                  v-model="s[key]"
-                  :placeholder="hint"
-                  rows="3"
-                ></textarea>
-              </label>
-            </div>
+            <label v-if="s.mode === 'custom'"
+              >网格列数<select
+                :value="s.columns"
+                @change="number('columns', $event)"
+              >
+                <option v-for="n in [3, 4, 5, 6, 7]" :key="n">{{ n }}</option>
+              </select></label
+            >
+            <p>仅对能读到等级的卡片生效。点浏览器扩展图标查看实际识别数。</p>
           </section>
-          <section id="labels">
-            <h2>本地补充</h2>
+        </div>
+        <section class="rules">
+          <h2>
+            <svg viewBox="0 0 24 24">
+              <path d="M12 3 4 6v6q0 6 8 9 8-3 8-9V6zM9 12h6" /></svg
+            >漫游屏蔽<small>共 {{ total }} 条</small>
+          </h2>
+          <div class="tabs">
+            <button
+              v-for="g in groups"
+              :key="g.key"
+              :aria-pressed="group.key === g.key"
+              @click="select(g)"
+            >
+              {{ g.label
+              }}<sup v-if="s[g.key]">{{ lines(s[g.key]).length }}</sup>
+            </button>
+          </div>
+          <form @submit.prevent="add">
+            <input
+              ref="input"
+              v-model="draft"
+              :aria-label="`屏蔽${group.label}`"
+              :placeholder="
+                group.key === 'block'
+                  ? '输入数字 UID'
+                  : `输入${group.label}关键词，回车添加`
+              "
+              @keydown.esc="select(group)"
+            /><button class="primary" :disabled="!draft.trim()">
+              {{ editing ? "保存" : "＋ 添加" }}</button
+            ><button v-if="editing" type="button" @click="select(group)">
+              取消
+            </button>
+          </form>
+          <div class="note">
             <p>
-              仅在需要时手动填写，每行一条。以填写值为准，只对精确匹配的 UID
-              或视频生效。填写的编号将保存在本机。
+              {{
+                group.key === "block"
+                  ? "精确匹配 UID"
+                  : group.regex && s[group.regex]
+                    ? "使用 JavaScript 正则表达式"
+                    : "包含关键词即屏蔽，区分大小写"
+              }}
             </p>
-            <div class="grid">
-              <label
-                >UID : 等级<textarea
-                  rows="3"
-                  v-model="s.levels"
-                  placeholder="123456:5"
-                ></textarea></label
-              ><label
-                >视频号 : 分区<textarea
-                  rows="3"
-                  v-model="s.categories"
-                  placeholder="BV1xx411c7mD:游戏"
-                ></textarea>
-              </label>
-            </div></section
-        ></template>
-        <footer>
-          <button
-            type="button"
-            class="plain"
-            @click="popup ? options() : reset()"
+            <div class="switchRow" v-if="group.regex">
+              正则模式<button
+                role="switch"
+                aria-label="正则模式"
+                :aria-checked="s[group.regex]"
+                @click="change({ [group.regex]: !s[group.regex] })"
+              ></button>
+            </div>
+          </div>
+          <p
+            v-if="group.key === 'zones' || group.key === 'channels'"
+            class="hint"
           >
-            {{ popup ? "完整设置 ↗" : "恢复默认" }}</button
-          ><small role="status">{{ status || (dirty ? "尚未保存" : "") }}</small
-          ><button type="submit" :disabled="!loaded || saving">
-            保存并应用
-          </button>
-        </footer>
-      </article>
-    </form>
+            首页可能不提供{{ group.label }}。识别为 0 时，这组规则不会生效。
+          </p>
+          <ul v-if="items.length">
+            <li v-for="v in items" :key="v">
+              <span>{{ v }}</span
+              ><button @click="modify(v)">编辑</button
+              ><button @click="remove(v)">删除</button>
+            </li>
+          </ul>
+          <div v-else class="empty">
+            <svg viewBox="0 0 120 88">
+              <ellipse cx="60" cy="77" rx="40" ry="5" fill="#eef0f8" />
+              <rect
+                x="29"
+                y="16"
+                width="56"
+                height="50"
+                rx="9"
+                transform="rotate(-12 57 41)"
+                fill="#e7eafa"
+              />
+              <rect
+                x="33"
+                y="20"
+                width="55"
+                height="49"
+                rx="8"
+                transform="rotate(8 60 45)"
+                fill="#fff"
+                stroke="#c5cce7"
+                stroke-width="2"
+              />
+              <path
+                d="m48 35 25 4m-26 6 15 2"
+                stroke="#c5cce7"
+                stroke-width="5"
+                stroke-linecap="round"
+              />
+              <circle cx="81" cy="59" r="14" fill="#ff96b4" />
+              <path
+                d="M75 59h12m-6-6v12"
+                stroke="white"
+                stroke-width="3"
+                stroke-linecap="round"
+              /></svg
+            ><strong>还没有{{ group.label }}屏蔽规则</strong>
+            <p>可在这里添加，也可从首页卡片直接选取。</p>
+          </div>
+        </section>
+      </div>
+      <footer>
+        <span>仅保存在本机 <b>·</b> 修改后自动保存</span
+        ><button @click="reset">恢复默认设置</button>
+      </footer>
+    </template>
+    <div v-if="notice && !popup" role="status" class="saved">{{ notice }}</div>
   </div>
 </template>
