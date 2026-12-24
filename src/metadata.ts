@@ -39,7 +39,7 @@ type Payload = {
     dimension?: { width?: unknown; height?: unknown; rotate?: unknown };
   };
 };
-function mid(id: unknown) {
+export function mid(id: unknown) {
   if (typeof id === "number" && !Number.isSafeInteger(id)) return;
   if (
     (typeof id === "string" || typeof id === "number") &&

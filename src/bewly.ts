@@ -1,7 +1,7 @@
 import { labels } from "./pages.ts";
 import { pageZone } from "./zones.ts";
 import { videoId, cardKind } from "./metadata.ts";
-import { duration, views, type Card } from "./filter.ts";
+import { duration, playCount, type Card } from "./filter.ts";
 
 // The two extensions share a host ID. A top bar alone is not a replacement homepage.
 const grid =
@@ -53,7 +53,7 @@ export function readBewly(el: HTMLElement): Card {
   const text = (selector: string) =>
     card.querySelector(selector)?.textContent?.trim() || undefined;
   // Do not interpret the danmaku, like count, date or recommendation badges as views.
-  let count = text(".cover-stat-view");
+  let count = card.dataset.playCount?.trim() || text(".cover-stat-view");
   if (!count) {
     for (const n of card.querySelectorAll('[class~="group/desc"] span')) {
       if (
@@ -62,8 +62,8 @@ export function readBewly(el: HTMLElement): Card {
       )
         continue;
       const raw = n.textContent?.trim() ?? "";
-      if (/次(?:播放)?$/.test(raw)) {
-        count = raw.replace(/次(?:播放)?$/, "");
+      if (/(?:次(?:播放)?|\s+views?)$/i.test(raw)) {
+        count = raw.replace(/(?:次(?:播放)?|\s+views?)$/i, "");
         break;
       }
     }
@@ -85,6 +85,7 @@ export function readBewly(el: HTMLElement): Card {
     // text, so only read the distinct legacy BewlyBewly reason badge.
     ...pageZone(
       card.dataset.rname?.trim() ||
+        card.dataset.categoryName?.trim() ||
         text('a.video-card-meta__chip[data-meta-priority="1"]'),
     ),
     reason:
@@ -99,7 +100,7 @@ export function readBewly(el: HTMLElement): Card {
     title: text(titleLink)?.replace(/\s+/g, " "),
     author: author?.textContent?.trim() || undefined,
     uid,
-    views: views(count ?? ""),
+    ...playCount(count ?? ""),
     seconds: duration(time ?? ""),
   };
 }

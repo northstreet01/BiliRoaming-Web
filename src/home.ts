@@ -1,5 +1,6 @@
 import { lists, pageType, readList } from "./pages.ts";
-import { createLookup, pageLevels } from "./lookup.ts";
+import { createLocal, readFeed } from "./local.ts";
+import { createLookup } from "./lookup.ts";
 import { createRefill, refillLabels } from "./refill.ts";
 import { compile, defaults, type Card } from "./filter.ts";
 import { bewlyHome, bewlyChanged, readBewly, styleBewly } from "./bewly.ts";
@@ -24,6 +25,7 @@ let revealed = false,
   serial = 0;
 const refill = createRefill(schedule);
 const lookup = createLookup(schedule);
+const local = createLocal();
 const raw = new Map<HTMLElement, Card>();
 const cards = new Map<HTMLElement, Card>();
 const buttons = new Map<HTMLElement, HTMLButtonElement>();
@@ -91,6 +93,7 @@ function setShadow(next: ShadowRoot | null) {
 }
 function reset() {
   lookup.reset();
+  local.reset();
   clearTimeout(scrollTimer);
   refill.reset();
   shadowObserver.disconnect();
@@ -151,18 +154,15 @@ function render() {
     }
     if (el.parentElement) roots.add(el.parentElement);
   }
-  const badges = pageLevels(raw.values());
-  for (const [el, base] of raw) {
-    const badge =
-      base.uid && !base.kind && !base.live && !base.ad
-        ? badges.get(base.uid)
-        : undefined;
-    const local =
-      base.level == null && badge != null ? { ...base, level: badge } : base;
-    cards.set(
-      el,
-      settings.lookup && settings.enabled ? lookup.project(local) : local,
-    );
+  if (!settings.enabled || !raw.size) local.reset();
+  const projected =
+    settings.enabled && raw.size
+      ? local.project(raw, type === "popular" ? [] : readFeed())
+      : raw;
+  let reused = 0;
+  for (const [el, c] of projected) {
+    if (c !== raw.get(el)) reused++;
+    cards.set(el, settings.lookup && settings.enabled ? lookup.project(c) : c);
   }
   dirty.clear();
   const custom = !list && !bewly && settings.mode === "custom";
@@ -254,6 +254,8 @@ function render() {
       ? "子分区"
       : "分区";
   result.lookup = lookup.update(cards, settings, menuVideo, list);
+  result.reused = reused;
+  result.requests = lookup.requests;
   if (opened)
     updateMenu(
       opened.btn,
@@ -305,7 +307,7 @@ function render() {
     .join("　");
   setText(
     details,
-    `${reasons ? "命中原因：" + reasons : "尚未命中规则"}\n字段识别：${fields}\n缺失字段跳过对应条件。鼠标移到封面左上角，点 ••• 添加屏蔽。`,
+    `${reasons ? "命中原因：" + reasons : "尚未命中规则"}\n字段识别：${fields}\n本地补齐 ${result.reused} 张 · 本页补查 ${result.requests} 次\n缺失字段跳过对应条件。鼠标移到封面左上角，点 ••• 添加屏蔽。`,
   );
 }
 function run() {
@@ -391,6 +393,8 @@ function watch() {
           "href",
           "data-active",
           "data-meta-priority",
+          "data-play-count",
+          "data-category-name",
           "i-mingcute:cellphone-2-line",
           "i-mingcute:movie-line",
           "data-rname",
@@ -459,7 +463,7 @@ async function refresh() {
     const previousScope = scope();
     const modeChanged = settings.mode !== next.mode;
     refill.reset();
-    if (!next.lookup || !next.enabled) lookup.reset();
+    if (!next.lookup || !next.enabled) lookup.clearCache();
     settings = next;
     decide = compile(settings);
     if (modeChanged || previousScope !== scope() || report.state !== "ready")
@@ -518,7 +522,10 @@ function afterScroll(event: Event) {
 window.addEventListener("scroll", afterScroll);
 window.addEventListener("resize", afterScroll);
 window.addEventListener("popstate", navigate);
-window.addEventListener("pagehide", () => lookup.reset());
+window.addEventListener("pagehide", () => {
+  lookup.reset();
+  local.reset();
+});
 window.addEventListener("pageshow", (e) => {
   if (e.persisted) void refresh();
 });

@@ -53,6 +53,7 @@ export function createLookup(schedule: () => void) {
   let timer = 0,
     next = 0,
     spent = 0,
+    requests = 0,
     failures = 0,
     consecutive = 0;
   let stopped = "";
@@ -63,12 +64,16 @@ export function createLookup(schedule: () => void) {
     running?.controller.abort();
     running = undefined;
   }
-  function reset() {
+  function clearCache() {
     pause();
     videos.clear();
     levels.clear();
     spent = failures = consecutive = 0;
     stopped = "";
+  }
+  function reset() {
+    clearCache();
+    requests = 0;
   }
   function project(c: Card): Card {
     if (c.live || c.ad || c.kind || !c.video) return c;
@@ -95,6 +100,7 @@ export function createLookup(schedule: () => void) {
     const controller = new AbortController();
     running = { key, controller };
     spent++;
+    requests++;
     next = performance.now() + INTERVAL;
     let info: Info | undefined;
     try {
@@ -128,7 +134,7 @@ export function createLookup(schedule: () => void) {
   ) {
     clearTimeout(timer);
     if (!s.lookup || !s.enabled || s.mode === "original") {
-      reset();
+      clearCache();
       return "";
     }
     if (document.hidden || !cards.size) {
@@ -222,5 +228,16 @@ export function createLookup(schedule: () => void) {
         ? `正在识别${field}…`
         : status;
   }
-  return { update, project, reset, pause, more, menuHint };
+  return {
+    update,
+    project,
+    reset,
+    clearCache,
+    pause,
+    more,
+    menuHint,
+    get requests() {
+      return requests;
+    },
+  };
 }

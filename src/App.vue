@@ -293,6 +293,9 @@ function options() {
         <div class="result">
           <strong>字段识别</strong><small>可读取 / 适用卡片</small>
         </div>
+        <p v-if="s.enabled && report.reused != null">
+          本地补齐 {{ report.reused }} 张 · 本页补查 {{ report.requests }} 次
+        </p>
         <div
           class="meter"
           v-for="name in [
@@ -500,7 +503,7 @@ function options() {
               ></button>
             </div>
             <p>
-              开启后，按分区、等级或竖屏规则查询屏内视频；联动列表也会按规则补查缺失的
+              优先复用页面已有数据。开启后，只按分区、等级或竖屏规则补查屏内视频缺失的信息；联动列表也会按规则补查缺失的
               UID 和时长。点「•••」可补查分区、子分区和联动列表缺失的 UID。只向
               B 站发送视频 ID 或 UP 主 UID，不带 Cookie，不发送规则。每轮最多 48
               次。

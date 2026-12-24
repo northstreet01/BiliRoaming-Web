@@ -1,7 +1,7 @@
 import { labels } from "./pages.ts";
 import { pageZone } from "./zones.ts";
 import { videoId, cardKind } from "./metadata.ts";
-import { duration, views, type Card } from "./filter.ts";
+import { duration, playCount, type Card } from "./filter.ts";
 export const cells =
   ".feed-card,.bili-feed-card,.bili-video-card,.bili-live-card,.floor-single-card,.recommended-swipe";
 const area =
@@ -124,7 +124,7 @@ export function extract(el: HTMLElement): Card {
     channel: fields.channel || attr("data-tname") || attr("data-channel-name"),
     reason: fields.reason || attr("data-rcmd-reason"),
     level: lv == null ? undefined : Number(lv),
-    views: views(play ?? ""),
+    ...playCount(play ?? ""),
     seconds: duration(field(".bili-video-card__stats__duration") ?? ""),
     live:
       el.matches(".bili-live-card") ||

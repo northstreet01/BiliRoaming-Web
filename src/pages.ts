@@ -1,5 +1,5 @@
 import type { Card } from "./filter.ts";
-import { duration, views } from "./filter.ts";
+import { duration, playCount } from "./filter.ts";
 import { videoId } from "./metadata.ts";
 import { pageZone } from "./zones.ts";
 
@@ -75,7 +75,7 @@ export function readList(el: HTMLElement, type: keyof typeof lists): Card {
     uid: owner?.href.match(
       /^https?:\/\/space\.bilibili\.com\/([1-9]\d*)(?:[/?#]|$)/,
     )?.[1],
-    views: views(value ?? ""),
+    ...playCount(value ?? ""),
     seconds: duration(text(el, ".duration") ?? ""),
     level: /^[0-6]$/.test(el.dataset.upLevel ?? "")
       ? Number(el.dataset.upLevel)

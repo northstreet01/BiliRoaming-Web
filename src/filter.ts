@@ -32,6 +32,7 @@ export type Card = {
   video?: string;
   subcategory?: string;
   views?: number;
+  rounded?: boolean;
   seconds?: number;
   level?: number;
   uid?: string;
@@ -57,22 +58,32 @@ export const lines = (s: string) => [
   ),
 ];
 
-export function views(text: string) {
+const scales: Record<string, number> = {
+  万: 1e4,
+  萬: 1e4,
+  千万: 1e7,
+  千萬: 1e7,
+  亿: 1e8,
+  億: 1e8,
+  K: 1e3,
+  M: 1e6,
+  B: 1e9,
+};
+export function playCount(text: string) {
   const match = text
     .trim()
-    .match(/^(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s*(千万|[万亿]?)(?:次?播放)?$/);
-  if (!match || (match[2] && !match[3])) return;
+    .match(
+      /^(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s*(千[万萬]|[万萬亿億KMB]?)(?:次?播放)?$/,
+    );
+  if (!match || (match[2] && !match[3])) return {};
   const n = Math.round(
     Number(match[1].replaceAll(",", "") + (match[2] ?? "")) *
-      (match[3] === "亿"
-        ? 1e8
-        : match[3] === "千万"
-          ? 1e7
-          : match[3] === "万"
-            ? 1e4
-            : 1),
+      (scales[match[3]] ?? 1),
   );
-  return Number.isSafeInteger(n) ? n : undefined;
+  return Number.isSafeInteger(n) ? { views: n, rounded: !!match[3] } : {};
+}
+export function views(text: string) {
+  return playCount(text).views;
 }
 export function duration(text: string) {
   if (!/^\d+:[0-5]\d(?::[0-5]\d)?$/.test(text)) return;
