@@ -142,6 +142,7 @@ export function createLookup(schedule: () => void) {
     s: Settings,
     menu?: string,
     list = false,
+    restored?: ReadonlySet<HTMLElement>,
   ) {
     clearTimeout(timer);
     queue.clear();
@@ -194,6 +195,8 @@ export function createLookup(schedule: () => void) {
           c.live ||
           c.ad ||
           c.kind ||
+          // A single-video exception needs no further automatic enrichment.
+          restored?.has(el) ||
           el.classList.contains("brw-filtered")
         )
           continue;

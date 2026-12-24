@@ -153,52 +153,97 @@ export function literal(s: Settings, g: Group, value: string) {
     ? value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
     : value;
 }
+export type RuleHit = { label: string; text: string; count: number };
 export function compile(s: Settings) {
-  const checks = groups.map((g) => {
-    const terms = lines(s[g.key]);
-    const patterns =
-      g.regex && s[g.regex] ? terms.map((x) => new RegExp(x)) : null;
-    const exact = g.field === "uid" ? new Set(terms) : null;
-    return (c: Card) => {
-      const v = c[g.field];
-      const child = c.subcategory;
-      if (g.key === "zones" && child && terms.some((t) => child.includes(t)))
-        return g.label;
-      return v &&
-        (exact
-          ? exact.has(v)
-          : patterns
-            ? patterns.some((r) => r.test(v))
-            : terms.some((t) => v.includes(t)))
-        ? g.label
-        : "";
-    };
-  });
-  return (c: Card) => {
-    if (s.mode === "original") return "";
-    if (s.ads && c.ad) return "推广";
-    if (!s.enabled) return "";
-    if (c.kind === "banner") return s.banner ? "首页轮播" : "";
-    if (c.kind === "gameEntry" && s.gameEntry) return "游戏入口";
-    if (c.kind === "activity" && s.activity) return "活动入口";
-    if (c.live && s.live) return "直播";
-    if (c.kind === "article" && s.article) return "专栏";
-    if (c.kind === "bangumi" && s.bangumi) return "番剧影视";
-    if (!c.live && !c.ad && !c.kind) {
-      if (c.vertical && s.vertical) return "竖屏";
-      if (c.views != null && c.views < s.minViews && !needsViewCheck(s, c))
-        return "播放量";
-      if (
-        c.seconds != null &&
-        (c.seconds < s.minSeconds || (s.maxSeconds && c.seconds > s.maxSeconds))
-      )
-        return "时长";
-      if (c.level != null && c.level < s.minLevel) return "UP 主等级";
+  // Both paths walk the same ordered checks. Rendering exits on the first hit;
+  // only the extension popup requests the rest, including zero-count rules.
+  const rules: RuleHit[] = [];
+  type Check = (c: Card) => number;
+  const checks: Check[] = [];
+  function add(label: string, text: string, test: (c: Card) => unknown) {
+    const index = rules.push({ label, text, count: 0 }) - 1;
+    checks.push((c) => (test(c) ? index : -1));
+  }
+  const video = (c: Card) => !c.live && !c.ad && !c.kind;
+  if (s.mode !== "original" && s.ads) add("推广", "去除推广", (c) => c.ad);
+  if (s.mode !== "original" && s.enabled) {
+    if (s.banner) add("首页轮播", "屏蔽首页轮播", (c) => c.kind === "banner");
+    if (s.gameEntry)
+      add("游戏入口", "屏蔽游戏入口", (c) => c.kind === "gameEntry");
+    if (s.activity)
+      add("活动入口", "屏蔽活动入口", (c) => c.kind === "activity");
+    if (s.live) add("直播", "屏蔽直播", (c) => c.live && c.kind !== "banner");
+    if (s.article) add("专栏", "屏蔽专栏", (c) => c.kind === "article");
+    if (s.bangumi) add("番剧影视", "屏蔽番剧影视", (c) => c.kind === "bangumi");
+    if (s.vertical) add("竖屏", "屏蔽竖屏视频", (c) => video(c) && c.vertical);
+    if (s.minViews)
+      add(
+        "播放量",
+        `低于 ${s.minViews.toLocaleString("zh-CN")} 次`,
+        (c) =>
+          video(c) &&
+          c.views != null &&
+          c.views < s.minViews &&
+          !needsViewCheck(s, c),
+      );
+    if (s.minSeconds)
+      add(
+        "时长",
+        `短于 ${s.minSeconds} 秒`,
+        (c) => video(c) && c.seconds != null && c.seconds < s.minSeconds,
+      );
+    if (s.maxSeconds)
+      add(
+        "时长",
+        `长于 ${s.maxSeconds} 秒`,
+        (c) => video(c) && c.seconds != null && c.seconds > s.maxSeconds,
+      );
+    if (s.minLevel)
+      add(
+        "UP 主等级",
+        `低于 Lv${s.minLevel}`,
+        (c) => video(c) && c.level != null && c.level < s.minLevel,
+      );
+    for (const g of groups) {
+      const terms = lines(s[g.key]);
+      if (!terms.length) continue;
+      if (g.field === "uid") {
+        const ids = new Map<string, number>();
+        for (const text of terms)
+          ids.set(text, rules.push({ label: g.label, text, count: 0 }) - 1);
+        checks.push((c) =>
+          c.kind !== "banner" && c.uid ? (ids.get(c.uid) ?? -1) : -1,
+        );
+        continue;
+      }
+      for (const text of terms) {
+        const pattern = g.regex && s[g.regex] ? new RegExp(text) : null;
+        add(g.label, text, (c) => {
+          if (c.kind === "banner") return false;
+          const value = c[g.field];
+          return (
+            (g.key === "zones" && c.subcategory?.includes(text)) ||
+            (value && (pattern ? pattern.test(value) : value.includes(text)))
+          );
+        });
+      }
     }
+  }
+  function decide(c: Card) {
     for (const check of checks) {
-      const hit = check(c);
-      if (hit) return hit;
+      const i = check(c);
+      if (i >= 0) return rules[i].label;
     }
     return "";
-  };
+  }
+  function countHits(cards: Iterable<Card>) {
+    const rows = rules.map((rule) => ({ ...rule }));
+    for (const c of cards)
+      for (const check of checks) {
+        const i = check(c);
+        if (i >= 0) rows[i].count++;
+      }
+    return rows;
+  }
+  return Object.assign(decide, { countHits });
 }

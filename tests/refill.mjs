@@ -21,14 +21,17 @@ try {
   await ui.goto(`chrome-extension://${id}/options.html`);
   const save = (delta) =>
     ui.evaluate((v) => chrome.storage.local.set(v), delta);
-  const report = (type = "brw-status") =>
-    ui.evaluate(async (type) => {
-      const [tab] = await chrome.tabs.query({
-        active: true,
-        currentWindow: true,
-      });
-      return chrome.tabs.sendMessage(tab.id, { type });
-    }, type);
+  const report = (type = "brw-status", payload = {}) =>
+    ui.evaluate(
+      async (message) => {
+        const [tab] = await chrome.tabs.query({
+          active: true,
+          currentWindow: true,
+        });
+        return chrome.tabs.sendMessage(tab.id, message);
+      },
+      { type, ...payload },
+    );
   const url = "https://www.bilibili.com/";
   const requests = [];
   await ctx.route("**/*", (route) => {
@@ -175,6 +178,17 @@ try {
   }
   assert.equal(await loads(), 6);
   assert.equal((await report()).refill, "limit");
+  assert.equal((await report()).inspection, undefined);
+  const { inspection } = await report("brw-inspect", { view: "videos" });
+  const action = { session: inspection.session, id: "av2" };
+  const restored = await report("brw-restore", { ...action, restore: true });
+  assert.equal(restored.kept, 2);
+  assert.equal(restored.refill, "limit");
+  const blocked = await report("brw-restore", { ...action, restore: false });
+  assert.equal(blocked.kept, 1);
+  assert.equal(blocked.refill, "limit");
+  assert.equal(await loads(), 6);
+  console.log("PASS restore and re-block preserve the 6-attempt refill limit");
   await ui.bringToFront();
   await page.bringToFront();
   await page.waitForTimeout(950);

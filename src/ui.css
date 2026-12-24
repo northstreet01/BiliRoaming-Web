@@ -628,3 +628,78 @@ body {
   color: #424f87;
   font-weight: 600;
 }
+.views {
+  display: flex;
+  gap: 4px;
+  margin-top: 15px;
+  padding: 4px;
+  background: #f2f4f9;
+  border-radius: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.views button {
+  flex: 1;
+  padding: 6px 0;
+  border-radius: 9px;
+  color: #565e78;
+  font-size: 13px;
+}
+.views button[aria-pressed="true"] {
+  color: #c8295e;
+  background: white;
+  box-shadow: 0 2px 6px #26355712;
+  font-weight: 600;
+}
+.video-hit,
+.rule-hit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.video-hit strong,
+.video-hit small,
+.rule-hit span {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.video-hit small {
+  margin-top: 2px;
+}
+.video-hit b {
+  color: #545f9a;
+  font-weight: 500;
+}
+.video-hit button {
+  font-size: 12px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: #fff0f5;
+  color: #c7275d;
+}
+.video-hit button.undo {
+  background: #f1f3fb;
+  color: #48557d;
+}
+.rule-hit {
+  grid-template-columns: 60px minmax(0, 1fr) auto;
+}
+.rule-hit b {
+  color: #cf285f;
+  font-variant-numeric: tabular-nums;
+}
+.rule-hit.zero b {
+  color: var(--muted);
+  font-weight: 400;
+}
+.show-more {
+  width: 100%;
+  margin-top: 16px;
+}

@@ -33,6 +33,7 @@ export function emptyReport(
     kept: 0,
     matched: 0,
     hidden: 0,
+    restored: 0,
     revealed: false,
     reasons: {} as Record<string, number>,
     fields: {} as Record<string, number>,
@@ -220,7 +221,8 @@ export function status(r: Report) {
       return "未识别到推荐卡片";
   }
   if (r.revealed) return "正在临时显示";
-  if (r.hidden < r.matched) return "有命中未隐藏";
+  if (r.hidden + (r.restored ?? 0) < r.matched) return "有命中未隐藏";
+  if (r.restored) return `已单独恢复 ${r.restored} 张`;
   if (r.plays?.deferred) return "部分播放量未核实";
   if (r.missing.length) return "部分规则缺少数据";
   return r.hidden ? "已隐藏命中卡片" : "已扫描 · 暂无命中";

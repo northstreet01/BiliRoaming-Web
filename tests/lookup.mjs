@@ -123,6 +123,39 @@ try {
   assert.ok(!(await menu.textContent()).includes("游戏"));
   assert.equal(calls.length, 0);
   await page.keyboard.press("Escape");
+  // Missing zones must not trigger extra requests for an explicitly restored video.
+  const send = (message) =>
+    ui.evaluate(async (m) => {
+      const [tab] = await chrome.tabs.query({
+        active: true,
+        currentWindow: true,
+      });
+      return chrome.tabs.sendMessage(tab.id, m);
+    }, message);
+  await set({ titles: "样本", lookup: true });
+  await visible(1, false);
+  const snapshot = await send({ type: "brw-inspect", view: "videos" });
+  const action = {
+    type: "brw-restore",
+    session: snapshot.inspection.session,
+    id: "av1",
+    restore: true,
+  };
+  const restored = await send(action);
+  assert.equal(restored.restored, 2);
+  await visible(1, true);
+  await visible(2, true);
+  await send({ type: "brw-inspect", view: "rules" });
+  await page.waitForTimeout(950);
+  assert.deepEqual(calls, []);
+  await set({ lookup: false });
+  await visible(1, false);
+  assert.equal((await send(action)).restored, 0);
+  await set({ titles: "" });
+  await visible(1, true);
+  console.log(
+    "PASS inspection and restoration skip automatic enrichment; stale actions ignored",
+  );
   await clickLookup();
   await visible(1, false);
   await visible(2, false);

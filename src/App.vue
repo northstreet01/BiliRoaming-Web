@@ -7,6 +7,7 @@ import {
   type Settings,
   type Group,
 } from "./filter.ts";
+import type { Inspection } from "./review.ts";
 import { exportRules, importRules, ruleCount } from "./backup.ts";
 import { load, save, edit } from "./storage.ts";
 import { zoneGroups } from "./zones.ts";
@@ -110,19 +111,71 @@ const help = computed(
       ready: "",
     })[report.value.state],
 );
+const views = [
+  ["summary", "概览"],
+  ["rules", "命中规则"],
+  ["videos", "屏蔽视频"],
+] as const;
+type View = (typeof views)[number][0];
+const view = ref<View>("summary");
+const inspection = ref<Inspection>();
+const restoring = ref(false);
+const rules = computed(() =>
+  [...(inspection.value?.rules ?? [])].sort((a, b) => b.count - a.count),
+);
+const videos = computed(() => inspection.value?.videos ?? []);
+const skipped = computed(
+  () => report.value.matched - videos.value.reduce((n, v) => n + v.copies, 0),
+);
+const pageSize = 40;
+const shown = ref(pageSize);
 let interval = 0,
-  timer = 0;
-async function query(type = "brw-status") {
+  timer = 0,
+  serial = 0;
+function switchView(next: View) {
+  view.value = next;
+  shown.value = pageSize;
+  inspection.value = undefined;
+  void query();
+}
+async function restoreVideo(id: string | null, restore: boolean) {
+  if (restoring.value || !inspection.value) return;
+  restoring.value = true;
+  try {
+    await query("brw-restore", {
+      session: inspection.value.session,
+      id,
+      restore,
+    });
+  } finally {
+    restoring.value = false;
+  }
+}
+async function query(
+  type = view.value === "summary" ? "brw-status" : "brw-inspect",
+  delta = {},
+) {
+  const request = ++serial;
   try {
     const [tab] = await chrome.tabs.query({
       active: true,
       currentWindow: true,
     });
     if (!tab.id) throw Error();
-    const r = await chrome.tabs.sendMessage(tab.id, { type });
+    const r = await chrome.tabs.sendMessage(tab.id, {
+      type,
+      view: view.value,
+      ...delta,
+    });
+    if (request !== serial) return;
     if (!r?.state) throw Error();
+    if (r.state !== "ready" || !r.inspection) view.value = "summary";
+    inspection.value = r.inspection;
     report.value = r;
   } catch {
+    if (request !== serial) return;
+    inspection.value = undefined;
+    view.value = "summary";
     report.value = emptyReport("offline");
   }
 }
@@ -138,7 +191,10 @@ onMounted(async () => {
   await read();
   if (popup) {
     void query();
-    interval = window.setInterval(() => query(), 1300);
+    interval = window.setInterval(() => {
+      // Exhaustive regex matching is deliberately manual, unlike live counters.
+      if (!restoring.value && view.value !== "rules") void query();
+    }, 1300);
   } else {
     const old = await chrome.storage.local.get([
       "allow",
@@ -152,7 +208,10 @@ onMounted(async () => {
 });
 onUnmounted(() => clearInterval(interval));
 chrome.storage.onChanged.addListener((_, area) => {
-  if (area === "local") void read();
+  if (area === "local") {
+    void read();
+    if (popup && view.value !== "summary") switchView("summary");
+  }
 });
 async function action(fn: () => Promise<unknown>, message: string) {
   error.value = "";
@@ -272,111 +331,216 @@ function options() {
         </div>
       </section>
       <template v-if="report.state === 'ready'">
-        <div class="result" v-if="report.refill && report.refill !== 'idle'">
-          <span>{{ refillLabels[report.refill] }}</span>
+        <nav class="views" aria-label="本页过滤详情">
           <button
-            v-if="report.refill === 'stalled' || report.refill === 'limit'"
-            class="link"
-            @click="query('brw-refill')"
+            v-for="[key, label] in views"
+            :key="key"
+            :aria-pressed="view === key"
+            :disabled="restoring"
+            @click="switchView(key)"
           >
-            继续补充
+            {{ label }}
           </button>
-        </div>
-        <p v-if="!s.enabled" class="hint">
-          {{ s.ads ? "推荐过滤已停用，仍单独去除推广。" : "推荐过滤已暂停。" }}
-        </p>
-        <div class="result">
-          <strong>命中原因</strong
-          ><button
-            v-if="report.matched || report.revealed"
-            class="link"
-            @click="query('brw-reveal')"
+        </nav>
+        <template v-if="view === 'rules'">
+          <div class="result">
+            <strong>逐条命中 · {{ rules.length }} 条</strong
+            ><button class="link" @click="query()">刷新统计</button>
+          </div>
+          <p>当前列表快照。同一卡片可命中多条规则，不累加历史。</p>
+          <p v-if="!inspection">正在统计…</p>
+          <p v-else-if="!rules.length">当前没有开启的屏蔽规则。</p>
+          <div
+            class="rule-hit"
+            v-for="(row, index) in rules.slice(0, shown)"
+            :key="index"
+            :class="{ zero: !row.count }"
           >
-            {{ report.revealed ? "恢复过滤" : "临时显示" }}
-          </button>
-        </div>
-        <p>{{ reason || "没有卡片命中已开启的规则。" }}</p>
-        <div class="result">
-          <strong>字段识别</strong><small>可读取 / 适用卡片</small>
-        </div>
-        <p v-if="s.enabled && report.reused != null">
-          本地补齐 {{ report.reused }} 张 · 本页补查 {{ report.requests }} 次
-        </p>
-        <p class="play-summary" v-if="report.totals['播放量'] && report.plays">
-          {{ viewSummary(report) }}
-        </p>
-        <div
-          class="meter"
-          v-for="name in [
-            ...(!report.plays ? ['播放量'] : []),
-            '时长',
-            '分区',
-            ...(s.zones.trim() ? ['子分区'] : []),
-            '等级',
-            '频道',
-            '推荐原因',
-            'UID',
-            ...(s.vertical ? ['横竖屏'] : []),
-          ]"
-          :key="name"
-        >
-          <span>{{ name }}</span><i
-            ><em
-              :style="{
-                width:
-                  (100 * report.fields[name]) / (report.totals[name] || 1) +
-                  '%',
-              }"
-            ></em></i
-          ><span>{{ report.fields[name] }} / {{ report.totals[name] }}</span>
-        </div>
-        <p class="play-summary" v-if="zoneSummary(report)">
-          {{ zoneSummary(report) }}
-        </p>
-        <p class="play-summary" v-if="levelSummary(report)">
-          {{ levelSummary(report) }}
-        </p>
-        <div class="result" v-if="report.lookup">
-          <span>{{ report.lookup }}</span>
-          <button
-            v-if="report.lookup === '本轮识别已达上限'"
-            class="link"
-            @click="query('brw-lookup')"
+            <small>{{ row.label }}</small><span :title="row.text">{{
+              row.text
+            }}</span
+            ><b>{{ row.count }} 张</b>
+          </div>
+        </template>
+        <template v-else-if="view === 'videos'">
+          <div class="result">
+            <strong>命中视频 · {{ videos.length }} 个</strong
+            ><button
+              v-if="report.restored"
+              class="link"
+              :disabled="restoring"
+              @click="restoreVideo(null, false)"
+            >
+              取消全部恢复
+            </button>
+          </div>
+          <p>
+            仅恢复当前列表中的同 ID 视频，不修改规则。刷新页面或修改设置后失效。
+          </p>
+          <p v-if="report.revealed" class="hint">
+            正在临时显示全部卡片，单独选择会在恢复过滤后生效。
+          </p>
+          <p v-if="!inspection">正在读取…</p>
+          <p v-else-if="skipped" class="hint">
+            另有 {{ skipped }} 张非普通视频或缺少有效 ID，不能单独恢复。
+          </p>
+          <p v-else-if="!videos.length">当前列表没有被屏蔽的视频。</p>
+          <div
+            class="video-hit"
+            v-for="item in videos.slice(0, shown)"
+            :key="item.id"
           >
-            继续识别
-          </button>
-        </div>
-        <p
-          v-if="
-            s.enabled &&
-            !s.lookup &&
-            (s.zones.trim() ||
-              s.minLevel ||
-              s.vertical ||
-              ((s.popular || s.related) &&
-                (s.block.trim() || s.minSeconds || s.maxSeconds)))
-          "
+            <div>
+              <strong :title="item.title">{{ item.title }}</strong>
+              <small :title="item.id"
+                >{{ item.author || item.id
+                }}<template v-if="item.copies > 1">
+                  · {{ item.copies }} 张</template
+                ></small
+              >
+              <small
+                ><b>{{ item.reasons.join(" / ") }}</b> ·
+                {{
+                  item.restored
+                    ? "已恢复"
+                    : report.revealed
+                      ? "临时显示"
+                      : item.hidden === item.copies
+                        ? "已隐藏"
+                        : item.hidden
+                          ? `隐藏 ${item.hidden} 张`
+                          : "未隐藏"
+                }}</small
+              >
+            </div>
+            <button
+              :disabled="restoring"
+              :class="{ undo: item.restored }"
+              @click="restoreVideo(item.id, !item.restored)"
+            >
+              {{ item.restored ? "重新屏蔽" : "单独恢复" }}
+            </button>
+          </div>
+        </template>
+        <template v-else>
+          <div class="result" v-if="report.refill && report.refill !== 'idle'">
+            <span>{{ refillLabels[report.refill] }}</span>
+            <button
+              v-if="report.refill === 'stalled' || report.refill === 'limit'"
+              class="link"
+              @click="query('brw-refill')"
+            >
+              继续补充
+            </button>
+          </div>
+          <p v-if="!s.enabled" class="hint">
+            {{
+              s.ads ? "推荐过滤已停用，仍单独去除推广。" : "推荐过滤已暂停。"
+            }}
+          </p>
+          <div class="result">
+            <strong>命中原因</strong
+            ><button
+              v-if="report.matched || report.revealed"
+              class="link"
+              @click="query('brw-reveal')"
+            >
+              {{ report.revealed ? "恢复过滤" : "临时显示" }}
+            </button>
+          </div>
+          <p>{{ reason || "没有卡片命中已开启的规则。" }}</p>
+          <div class="result">
+            <strong>字段识别</strong><small>可读取 / 适用卡片</small>
+          </div>
+          <p v-if="s.enabled && report.reused != null">
+            本地补齐 {{ report.reused }} 张 · 本页补查 {{ report.requests }} 次
+          </p>
+          <p
+            class="play-summary"
+            v-if="report.totals['播放量'] && report.plays"
+          >
+            {{ viewSummary(report) }}
+          </p>
+          <div
+            class="meter"
+            v-for="name in [
+              ...(!report.plays ? ['播放量'] : []),
+              '时长',
+              '分区',
+              ...(s.zones.trim() ? ['子分区'] : []),
+              '等级',
+              '频道',
+              '推荐原因',
+              'UID',
+              ...(s.vertical ? ['横竖屏'] : []),
+            ]"
+            :key="name"
+          >
+            <span>{{ name }}</span><i
+              ><em
+                :style="{
+                  width:
+                    (100 * report.fields[name]) / (report.totals[name] || 1) +
+                    '%',
+                }"
+              ></em></i
+            ><span>{{ report.fields[name] }} / {{ report.totals[name] }}</span>
+          </div>
+          <p class="play-summary" v-if="zoneSummary(report)">
+            {{ zoneSummary(report) }}
+          </p>
+          <p class="play-summary" v-if="levelSummary(report)">
+            {{ levelSummary(report) }}
+          </p>
+          <div class="result" v-if="report.lookup">
+            <span>{{ report.lookup }}</span>
+            <button
+              v-if="report.lookup === '本轮识别已达上限'"
+              class="link"
+              @click="query('brw-lookup')"
+            >
+              继续识别
+            </button>
+          </div>
+          <p
+            v-if="
+              s.enabled &&
+              !s.lookup &&
+              (s.zones.trim() ||
+                s.minLevel ||
+                s.vertical ||
+                ((s.popular || s.related) &&
+                  (s.block.trim() || s.minSeconds || s.maxSeconds)))
+            "
+          >
+            仅使用页面字段。可在设置开启「公开数据补全」。
+          </p>
+          <p
+            v-if="
+              s.lookup &&
+              s.enabled &&
+              ((s.verifyViews && s.minViews) ||
+                s.zones.trim() ||
+                s.minLevel ||
+                s.vertical ||
+                ((s.popular || s.related) &&
+                  (s.block.trim() || s.minSeconds || s.maxSeconds)))
+            "
+          >
+            仅补全屏内视频，统计包含屏外已加载卡片。
+          </p>
+          <p class="hint" v-if="report.missing.length">
+            {{ report.missing.join("、") }}，缺失的卡片跳过对应条件。
+          </p>
+          <p v-else>缺少字段时跳过对应条件，不当作零。</p>
+        </template>
+        <button
+          v-if="(view === 'rules' ? rules.length : videos.length) > shown"
+          class="link show-more"
+          @click="shown += pageSize"
         >
-          仅使用页面字段。可在设置开启「公开数据补全」。
-        </p>
-        <p
-          v-if="
-            s.lookup &&
-            s.enabled &&
-            ((s.verifyViews && s.minViews) ||
-              s.zones.trim() ||
-              s.minLevel ||
-              s.vertical ||
-              ((s.popular || s.related) &&
-                (s.block.trim() || s.minSeconds || s.maxSeconds)))
-          "
-        >
-          仅补全屏内视频，统计包含屏外已加载卡片。
-        </p>
-        <p class="hint" v-if="report.missing.length">
-          {{ report.missing.join("、") }}，缺失的卡片跳过对应条件。
-        </p>
-        <p v-else>缺少字段时跳过对应条件，不当作零。</p>
+          显示更多
+        </button>
       </template>
       <button class="primary go" @click="options">
         推荐过滤器 <span>{{ total }} 条屏蔽　→</span>

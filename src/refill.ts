@@ -152,6 +152,7 @@ export function createRefill(schedule: () => void) {
     environment: string,
     page: Page,
     filtering = false,
+    restored?: ReadonlySet<HTMLElement>,
   ): RefillState {
     if (!cards.size) return reset();
     const grids = new Set<HTMLElement>();
@@ -182,7 +183,18 @@ export function createRefill(schedule: () => void) {
     if (!active || !needsMore(grid, viewport, cards, page)) {
       // A newly added row can look full until its metadata arrives. Keep
       // the round's budget until the list has actually stayed full.
-      if (root && active && filtering) {
+      // Temporarily restored cards can fill the screen too. Re-blocking
+      // them must not manufacture a new round or bypass a previous limit.
+      // Once scrolled away, old exceptions should not pin future rounds.
+      const temporary =
+        restored?.size &&
+        (!active ||
+          [...restored].some((el) => {
+            if (el.parentElement !== grid) return false;
+            const rect = el.getBoundingClientRect();
+            return rect.bottom > 0 && rect.top < innerHeight;
+          }));
+      if (root && (temporary || (active && filtering))) {
         settled = 0;
         return "idle";
       }

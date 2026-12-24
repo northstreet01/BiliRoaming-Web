@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createRefill } from "../src/refill.ts";
 
-test("屏内补查超过 4.2 秒才淘汰时不重置补位次数或截止时间", (t) => {
+test("单独恢复或屏内补查超过 4.2 秒才淘汰时不重置补位次数或截止时间", (t) => {
   let now = 100,
     loads = 0,
     full = false;
@@ -35,36 +35,38 @@ test("屏内补查超过 4.2 秒才淘汰时不重置补位次数或截止时间
     classList: { contains: () => !full },
     getBoundingClientRect: () => ({ height: 1000, width: 400, bottom: 1000 }),
   };
-  const run = () =>
+  const run = (restored = false) =>
     refill.update(
       new Map([[el, { video: `av${loads + 1}` }]]),
-      true,
+      !restored,
       "B 站原生",
       "home",
-      full,
+      full && !restored,
+      restored ? new Set([el]) : undefined,
     );
-  for (const delay of [4500, 16500]) {
-    refill.reset();
-    loads = 0;
-    run();
-    now += 560;
-    run();
-    assert.equal(loads, 1);
-    full = true;
-    run();
-    now += delay;
-    run();
-    full = false;
-    if (delay > 16000) assert.equal(run(), "limit");
-    else {
+  for (const restored of [true, false])
+    for (const delay of [4500, 16500]) {
+      refill.reset();
+      loads = 0;
       run();
-      assert.equal(loads, 2);
-      for (let i = 0; i < 5; i++) {
-        now += 1101;
+      now += 560;
+      run();
+      assert.equal(loads, 1);
+      full = true;
+      run(restored);
+      now += delay;
+      run(restored);
+      full = false;
+      if (delay > 16000) assert.equal(run(), "limit");
+      else {
         run();
+        assert.equal(loads, 2);
+        for (let i = 0; i < 5; i++) {
+          now += 1101;
+          run();
+        }
+        assert.equal(loads, 6);
+        assert.equal(run(), "limit");
       }
-      assert.equal(loads, 6);
-      assert.equal(run(), "limit");
     }
-  }
 });

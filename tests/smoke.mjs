@@ -52,8 +52,8 @@ try {
       .evaluate((el, html) => el.insertAdjacentHTML("beforeend", html), html);
   await insert(
     card(1, 'data-up-level="2"') +
-      card(2, 'data-rname="网络游戏"', "1万") +
-      card(3, "", "9999") +
+      card(2, 'data-rname="网络游戏"', "1万", "新手也能看懂的战术复盘") +
+      card(3, "", "9999", "在山顶等一场日出") +
       card(4, "", "1.2万") +
       card(
         5,
@@ -100,6 +100,57 @@ try {
   await popup.getByText("部分规则缺少数据").waitFor();
   await popup.getByText("分区信息不足：未开启补全 3").waitFor();
   await popup.locator(".popup").screenshot({ path: shot("popup") });
+  const tab = (name) =>
+    popup.locator(".views").getByRole("button", { name, exact: true }).click();
+  const snapshot = () =>
+    settings.evaluate(() => chrome.storage.local.get(null));
+  const previous = await snapshot();
+  await tab("命中规则");
+  const rule = (text) =>
+    popup.locator(".rule-hit").filter({ hasText: text }).locator("b");
+  await rule("游戏").waitFor();
+  assert.equal(await rule("游戏").innerText(), "1 张");
+  assert.equal(await rule("预告片").innerText(), "0 张");
+  await popup.getByText("刷新统计").click();
+  assert.equal(await rule("低于 Lv4").innerText(), "1 张");
+  assert.ok(!(await page.content()).includes("抽奖合集"));
+  await popup.locator(".popup").screenshot({ path: shot("rules") });
+  await tab("屏蔽视频");
+  const video = (name) => popup.locator(".video-hit").filter({ hasText: name });
+  const single = (name) => video(name).getByText("单独恢复").click();
+  await single("山海记录员 2");
+  await counts(5, 3, 2);
+  await visible(2, true);
+  await popup.getByText("已单独恢复 1 张").waitFor();
+  assert.equal(await popup.locator(".stats b").last().innerText(), "3");
+  await popup.locator(".popup").screenshot({ path: shot("analysis") });
+  await page.locator(".brw-bar").getByText("临时显示").click();
+  await counts(5, 3, 0);
+  await page.locator(".brw-bar").getByText("恢复过滤").click();
+  await counts(5, 3, 2);
+  await visible(2, true);
+  await insert(
+    card(2, 'data-rname="网络游戏"', "1万").replace(
+      'id="v2"',
+      'id="duplicate"',
+    ),
+  );
+  await counts(6, 4, 2);
+  await video("山海记录员 2").getByText(/2 张/).waitFor();
+  await video("山海记录员 2").getByText("重新屏蔽").click();
+  await counts(6, 4);
+  await visible(2, false);
+  await page.locator("#duplicate").evaluate((el) => el.remove());
+  await counts(5, 3);
+  await single("山海记录员 3");
+  await visible(3, true);
+  await popup.getByText("取消全部恢复").click();
+  await visible(3, false);
+  assert.deepEqual(await snapshot(), previous);
+  await tab("概览");
+  console.log(
+    "PASS popup: per-rule counts, duplicate IDs, restore/re-block, reveal, no storage writes",
+  );
   await popup.getByText("临时显示").click();
   await counts(5, 3, 0);
   await visible(1, true);
@@ -161,7 +212,15 @@ try {
   await visible(6, true);
   await popup.getByText("有命中未隐藏").waitFor();
   await counts(6, 3, 2);
+  await tab("屏蔽视频");
+  await video("山海记录员 6")
+    .getByText(/未隐藏/)
+    .waitFor();
   await page.locator("#v6").evaluate((e) => e.removeAttribute("style"));
+  await video("山海记录员 6")
+    .getByText(/已隐藏/)
+    .waitFor();
+  await tab("概览");
   await settings.getByText("自定义网格").click();
   await page.locator(".brw-grid").waitFor();
   await settings.getByText("官方原版").click();
@@ -205,6 +264,14 @@ try {
   await slot.waitFor();
   await popup.getByText("恢复过滤", { exact: true }).click();
   await slot.waitFor({ state: "hidden" });
+  await tab("屏蔽视频");
+  await popup.getByText(/缺少有效 ID/).waitFor();
+  await slot.locator("h3 a").evaluate((a) => (a.href = "/video/av331"));
+  await single("测试作者");
+  await slot.waitFor();
+  await slot.locator("h3 a").evaluate((a) => (a.href = "/video/av332"));
+  await slot.waitFor({ state: "hidden" });
+  await tab("概览");
   await page.locator("#stat").evaluate((n) => (n.textContent = "1.7 千万次"));
   await slot.waitFor();
   await slot.hover();
@@ -249,6 +316,10 @@ try {
       ),
     );
   await slot.waitFor({ state: "hidden" });
+  await slot.locator("h3 a").evaluate((a) => (a.href = "/video/av333"));
+  await tab("屏蔽视频");
+  await single("测试作者");
+  await slot.waitFor();
   await page
     .locator(".tab-activated")
     .evaluate((n) => (n.textContent = "正在关注"));

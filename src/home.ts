@@ -4,6 +4,7 @@ import { createLookup } from "./lookup.ts";
 import { createRefill, refillLabels } from "./refill.ts";
 import { compile, defaults, type Card } from "./filter.ts";
 import { bewlyHome, bewlyChanged, readBewly, styleBewly } from "./bewly.ts";
+import { createReview, type Inspection } from "./review.ts";
 import { load } from "./storage.ts";
 import { cells, discover, extract, outer } from "./cards.ts";
 import {
@@ -31,6 +32,7 @@ let settings = { ...defaults },
 let revealed = false,
   frame = 0,
   serial = 0;
+const review = createReview();
 const refill = createRefill(schedule);
 const lookup = createLookup(schedule);
 const local = createLocal();
@@ -90,6 +92,7 @@ let retry = 0;
 function setShadow(next: ShadowRoot | null) {
   if (shadow === next) return;
   revealed = false;
+  review.reset();
   if (shadow) {
     styleBewly(shadow, false);
     shadow.removeEventListener("scroll", afterScroll, true);
@@ -100,6 +103,7 @@ function setShadow(next: ShadowRoot | null) {
   shadow?.addEventListener("scroll", dismiss, true);
 }
 function reset() {
+  review.reset();
   lookup.reset();
   local.reset();
   clearTimeout(scrollTimer);
@@ -188,28 +192,39 @@ function render() {
       root.classList.add("brw-grid");
       root.style.setProperty("--brw-cols", String(settings.columns));
     }
+  const environment = list ? lists[type].name : (bewly?.name ?? "B 站原生");
+  if (
+    environment !== report.environment ||
+    (bewly && !bewly.recommended && report.state !== "otherTab")
+  )
+    review.reset();
+  review.begin();
   if (!cards.size) {
+    review.finish();
     lookup.pause();
     if (bewly && !bewly.recommended) refill.reset();
     else refill.pause();
     report = emptyReport(bewly && !bewly.recommended ? "otherTab" : "empty");
-    report.environment = list ? lists[type].name : (bewly?.name ?? "");
+    report.environment = environment;
     bar.remove();
     return;
   }
   const result = emptyReport("ready");
-  result.environment = list ? lists[type].name : (bewly?.name ?? "B 站原生");
+  result.environment = environment;
   result.scanned = cards.size;
   result.revealed = revealed;
-  const matched: HTMLElement[] = [];
+  const { matches, hidden } = review;
+  const restoredCards = new Set<HTMLElement>();
   let opened:
     | { btn: HTMLElement; card: Card; el: HTMLElement; reason: string }
     | undefined;
   for (const [el, c] of cards) {
     const reason = decide(c);
-    el.classList.toggle("brw-filtered", !!reason && !revealed);
+    const restored = !!reason && review.record(el, c, reason);
+    const filtered = !!reason && !revealed && !restored;
+    el.classList.toggle("brw-filtered", filtered);
+    if (restored) restoredCards.add(el);
     if (reason) {
-      matched.push(el);
       result.reasons[reason] = (result.reasons[reason] ?? 0) + 1;
     }
     let btn = buttons.get(el);
@@ -226,26 +241,27 @@ function render() {
       buttons.set(el, btn);
     }
     if (isOpen(btn)) {
-      if (reason && !revealed) dismiss();
+      if (filtered) dismiss();
       else opened = { btn, card: c, el, reason };
     }
     btn.parentElement?.classList.add("brw-host");
-    const mark = revealed && reason;
+    const mark = !filtered && reason;
     btn.classList.toggle("brw-hit", !!mark);
     setText(btn, mark ? `命中 · ${mark}` : "•••");
   }
-  result.matched = matched.length;
+  review.finish();
+  result.matched = matches.size;
+  result.restored = restoredCards.size;
   // Read after all writes. A site's !important style can override the extension.
-  const hidden = new Set(
-    revealed
-      ? []
-      : matched.filter(
-          (el) =>
-            getComputedStyle(el).display === "none" ||
-            (el.classList.contains("brw-measure") &&
-              getComputedStyle(el).visibility === "hidden"),
-        ),
-  );
+  for (const el of matches.keys()) {
+    if (!el.classList.contains("brw-filtered")) continue;
+    const style = getComputedStyle(el);
+    if (
+      style.display === "none" ||
+      (el.classList.contains("brw-measure") && style.visibility === "hidden")
+    )
+      hidden.add(el);
+  }
   result.hidden = hidden.size;
   for (const [el, c] of cards)
     if (!c.kind && !c.ad && !c.live && !hidden.has(el)) result.kept++;
@@ -263,7 +279,13 @@ function render() {
     : target?.category
       ? "子分区"
       : "分区";
-  result.lookup = lookup.update(cards, settings, menuVideo, list);
+  result.lookup = lookup.update(
+    cards,
+    settings,
+    menuVideo,
+    list,
+    restoredCards,
+  );
   result.reused = reused;
   result.requests = lookup.requests;
   if (opened)
@@ -289,6 +311,7 @@ function render() {
     result.environment,
     type,
     lookup.filtering,
+    restoredCards,
   );
   report = result;
   if (bewly || list) return;
@@ -301,7 +324,7 @@ function render() {
   );
   setText(
     counts,
-    `扫描 ${result.scanned}　命中 ${result.matched}　已隐藏 ${result.hidden}`,
+    `扫描 ${result.scanned}　命中 ${result.matched}　已隐藏 ${result.hidden}${result.restored ? `　单独恢复 ${result.restored}` : ""}`,
   );
   more.hidden = result.refill !== "stalled" && result.refill !== "limit";
   const miss = result.missing.length
@@ -309,7 +332,7 @@ function render() {
     : "";
   setText(
     warning,
-    revealed || result.hidden < result.matched
+    revealed || result.hidden + result.restored < result.matched
       ? status(result)
       : refillLabels[result.refill] || result.lookup || miss,
   );
@@ -489,6 +512,7 @@ async function refresh() {
     refill.reset();
     if (!next.lookup || !next.enabled) lookup.clearCache();
     else if (settings.verifyViews && !next.verifyViews) lookup.pause();
+    review.reset();
     settings = next;
     decide = compile(settings);
     if (modeChanged || previousScope !== scope() || report.state !== "ready")
@@ -504,8 +528,11 @@ async function refresh() {
     }
   }
 }
-chrome.runtime.onMessage.addListener((m, _, respond) => {
+chrome.runtime.onMessage.addListener((m, sender, respond) => {
+  if (sender.id !== chrome.runtime.id) return;
+  const inspect = m?.type === "brw-inspect" || m?.type === "brw-restore";
   if (
+    !inspect &&
     !["brw-status", "brw-reveal", "brw-refill", "brw-lookup"].includes(m?.type)
   )
     return;
@@ -522,7 +549,24 @@ chrome.runtime.onMessage.addListener((m, _, respond) => {
     }
     run();
   }
-  respond(report);
+  if (!inspect) return respond(report);
+  // Use the same fresh slot and CSS measurements as brw-status. Only accept
+  // commands for a still-matching video in this page and configuration.
+  if (
+    m.type === "brw-restore" &&
+    report.state === "ready" &&
+    review.change(m.session, m.id, m.restore)
+  )
+    run();
+  const inspection: Inspection = { session: review.session };
+  if (report.state === "ready") {
+    if (m.view === "rules")
+      inspection.rules = decide.countHits(
+        [...review.matches.values()].map(({ card }) => card),
+      );
+    else inspection.videos = review.videos();
+  }
+  respond({ ...report, inspection });
 });
 chrome.storage.onChanged.addListener((_, area) => {
   if (area === "local") void refresh();
@@ -548,6 +592,7 @@ window.addEventListener("scroll", afterScroll);
 window.addEventListener("resize", afterScroll);
 window.addEventListener("popstate", navigate);
 window.addEventListener("pagehide", () => {
+  review.reset();
   lookup.reset();
   local.reset();
 });
