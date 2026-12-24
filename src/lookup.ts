@@ -4,8 +4,8 @@ import { fetchInfo, Refused, type Info } from "./metadata.ts";
 
 const LIMIT = 48,
   INTERVAL = 750,
-  BATCH_SIZE = 3,
-  MAX_HOLD = 1800;
+  SCROLL_BATCH = 1500,
+  SCROLL_IDLE = 600;
 // Only share explicit, consistent badges within the current DOM snapshot.
 // Recompute on slot reuse even when public lookups are disabled.
 export function pageLevels(cards: Iterable<Card>) {
@@ -68,23 +68,36 @@ export function createLookup(schedule: () => void) {
   // Keep completed home lookups outside the projected cache. DOM updates
   // and popup polling must not expose a half-finished batch to the filter.
   const staged = new Map<string, Info>();
+  const stagedLevels = new Map<string, number | null>();
   let batchTimer = 0,
+    lastDown = -Infinity,
+    flushAt = 0,
     immediate = false;
-  function commit() {
-    clearTimeout(batchTimer);
-    for (const [key, info] of staged) {
-      if (key.startsWith("up:")) levels.set(key.slice(3), info.level ?? null);
-      else videos.set(key, info);
-      if (info.uid && info.level != null) levels.set(info.uid, info.level);
+  // Only trusted downward input opens a window. More input keeps it active
+  // without pushing the deadline back. Layout and scroll events cannot arm it.
+  function down() {
+    const now = performance.now();
+    if (now - lastDown >= SCROLL_IDLE) {
+      flushAt = now + SCROLL_BATCH;
+      if (staged.size) schedule();
     }
-    staged.clear();
+    lastDown = now;
+  }
+  function endScroll() {
+    lastDown = -Infinity;
   }
   function publish() {
-    commit();
+    clearTimeout(batchTimer);
+    for (const [key, info] of staged)
+      if (!key.startsWith("up:")) videos.set(key, info);
+    for (const [uid, level] of stagedLevels) levels.set(uid, level);
+    staged.clear();
+    stagedLevels.clear();
     schedule();
   }
   function pause() {
-    commit();
+    endScroll();
+    clearTimeout(batchTimer);
     filtering = false;
     queue.clear();
     withDetails.clear();
@@ -94,6 +107,8 @@ export function createLookup(schedule: () => void) {
   }
   function clearCache() {
     pause();
+    staged.clear();
+    stagedLevels.clear();
     videos.clear();
     levels.clear();
     spent = failures = consecutive = 0;
@@ -103,12 +118,20 @@ export function createLookup(schedule: () => void) {
     clearCache();
     requests = 0;
   }
-  function project(c: Card): Card {
+  function videoInfo(id: string, preview: boolean) {
+    return (preview ? staged.get(id) : undefined) ?? videos.get(id);
+  }
+  function project(c: Card, preview = false): Card {
     if (c.live || c.ad || c.kind || !c.video) return c;
-    const info = videos.get(c.video);
+    // Previews already contain the committed fields. Only overlay new data.
+    if (preview && !staged.has(c.video) && !(c.uid && stagedLevels.has(c.uid)))
+      return c;
+    const info = videoInfo(c.video, preview);
     if (info?.uid && c.uid && c.uid !== info.uid) return c;
     const uid = c.uid ?? info?.uid;
-    const n = uid ? levels.get(uid) : undefined;
+    const n = uid
+      ? ((preview ? stagedLevels.get(uid) : undefined) ?? levels.get(uid))
+      : undefined;
     if (!info && n == null) return c;
     return {
       ...c,
@@ -145,8 +168,13 @@ export function createLookup(schedule: () => void) {
     }
     if (controller.signal.aborted) return;
     running = undefined;
-    if (info) staged.set(key, info);
-    else if (key.startsWith("up:")) levels.set(key.slice(3), undefined);
+    if (info) {
+      staged.set(key, info);
+      if (key.startsWith("up:"))
+        stagedLevels.set(key.slice(3), info.level ?? null);
+      else if (info.uid && info.level != null)
+        stagedLevels.set(info.uid, info.level);
+    } else if (key.startsWith("up:")) levels.set(key.slice(3), undefined);
     else videos.set(key, undefined);
     if (info && Object.keys(info).length) consecutive = 0;
     else {
@@ -155,22 +183,10 @@ export function createLookup(schedule: () => void) {
       next = performance.now() + 2000 * consecutive;
       if (!stopped && consecutive >= 3) stopped = "连续未取得资料，已停止补全";
     }
-    if (
-      immediate ||
-      consecutive ||
-      spent >= LIMIT ||
-      queue.size <= 1 ||
-      staged.size >= BATCH_SIZE
-    ) {
-      publish();
-      return;
-    }
-    // A slow next response must not hold earlier matches indefinitely.
-    if (staged.size === 1) batchTimer = window.setTimeout(publish, MAX_HOLD);
-    timer = window.setTimeout(
-      schedule,
-      Math.max(0, Math.ceil(next - performance.now())),
-    );
+    // Rebuild the visible queue before deciding it is finished: a detail
+    // response may reveal a UID whose profile still needs to be checked.
+    if (immediate || stopped || spent >= LIMIT) publish();
+    else schedule();
   }
   function update(
     cards: Map<HTMLElement, Card>,
@@ -178,7 +194,9 @@ export function createLookup(schedule: () => void) {
     menu?: string,
     list = false,
     restored?: ReadonlySet<HTMLElement>,
+    decide?: (card: Card) => string,
   ) {
+    clearTimeout(batchTimer);
     clearTimeout(timer);
     queue.clear();
     withDetails.clear();
@@ -206,14 +224,14 @@ export function createLookup(schedule: () => void) {
       return "";
     }
     if (stopped) return stopped;
-    immediate = list || !!menu;
-    if (staged.size && immediate) {
+    immediate = list;
+    if (staged.size && (immediate || (spent >= LIMIT && !running))) {
       publish();
       filtering = true;
       return "正在应用补全结果";
     }
     const zones = !!s.zones.trim();
-    if (menu && !videos.has(menu)) queue.add(menu);
+    if (menu && !videos.has(menu) && !staged.has(menu)) queue.add(menu);
     const pending: {
       key: string;
       uid?: string;
@@ -221,6 +239,7 @@ export function createLookup(schedule: () => void) {
       top: number;
       left: number;
     }[] = [];
+    let stagedMatch = false;
     const uidRule = list && !!s.block.trim();
     const timeRule = list && !!(s.minSeconds || s.maxSeconds);
     if (
@@ -231,7 +250,8 @@ export function createLookup(schedule: () => void) {
       timeRule ||
       (s.verifyViews && s.minViews)
     )
-      for (const [el, c] of cards) {
+      for (const [el, card] of cards) {
+        const c = staged.size ? project(card, true) : card;
         if (
           !c.video ||
           c.live ||
@@ -242,6 +262,11 @@ export function createLookup(schedule: () => void) {
           el.classList.contains("brw-filtered")
         )
           continue;
+        if (c !== card && decide?.(c)) {
+          stagedMatch = true;
+          continue;
+        }
+        const checked = videos.has(c.video) || staged.has(c.video);
         const needZone = zones && zoneGap(c);
         const detail =
           (needZone ||
@@ -249,16 +274,19 @@ export function createLookup(schedule: () => void) {
             (uidRule && !c.uid) ||
             (timeRule && c.seconds == null) ||
             (s.vertical && c.vertical == null)) &&
-          !videos.has(c.video);
+          !checked;
         const needLevel =
           s.minLevel &&
           c.level == null &&
-          (!c.uid || (!levels.has(c.uid) && !ownerConflict(c)));
+          (!c.uid ||
+            (!levels.has(c.uid) &&
+              !stagedLevels.has(c.uid) &&
+              !ownerConflict(c, true)));
         if (!detail && !needLevel) continue;
         const pos = position(el);
         if (!pos) continue;
         if (detail || !c.uid) {
-          if (videos.has(c.video)) continue;
+          if (checked) continue;
           if (c.uid && (!withDetails.has(c.uid) || running?.key === c.video))
             withDetails.set(c.uid, c.video);
           pending.push({ key: c.video, ...pos });
@@ -275,17 +303,23 @@ export function createLookup(schedule: () => void) {
     // profile first. Missing levels fall back to the UID on the next pass.
     for (const { key, uid } of pending)
       if (!uid || !withDetails.has(uid)) queue.add(key);
-    // Deduplicate both video details and embedded profile results while
-    // waiting for publication. Re-evaluate the visible queue at each start.
-    for (const [key, info] of staged) {
-      queue.delete(key);
-      if (info.uid && info.level != null) queue.delete(`up:${info.uid}`);
-    }
     if (staged.size) {
-      filtering = true;
-      if (!queue.size && !running) {
+      filtering ||= stagedMatch;
+      const now = performance.now();
+      const idleAt = lastDown + SCROLL_IDLE;
+      const moving = now < idleAt;
+      const finished = !queue.size && !running;
+      if (moving ? now >= flushAt : finished) {
+        flushAt = now + SCROLL_BATCH;
         publish();
         return "正在应用补全结果";
+      }
+      // Wake even if the queue drained during a gesture or fetch is slow.
+      // Once stationary, only the end of the visible queue releases a batch.
+      if (moving) {
+        const wakeAt = finished ? Math.min(flushAt, idleAt) : flushAt;
+        batchTimer = window.setTimeout(schedule, Math.ceil(wakeAt - now));
+        if (finished) return "等待批量应用";
       }
     }
     // Scrolling may change priority, but should not discard a paid-for
@@ -334,8 +368,8 @@ export function createLookup(schedule: () => void) {
     if (spent >= LIMIT) return "已达上限";
     return queue.has(id) ? "排队中" : "未补查";
   }
-  function ownerConflict(c: Card) {
-    const uid = c.video && videos.get(c.video)?.uid;
+  function ownerConflict(c: Card, preview = false) {
+    const uid = c.video && videoInfo(c.video, preview)?.uid;
     return !!(uid && c.uid && c.uid !== uid);
   }
   // An enabled level rule may be waiting for the profile, for the video
@@ -350,6 +384,7 @@ export function createLookup(schedule: () => void) {
       const state = requestState(c.video);
       return state === "补查中" ? "正在查视频" : state;
     }
+    if (stagedLevels.has(c.uid)) return "等待批量应用";
     if (levels.has(c.uid))
       return levels.get(c.uid) === null ? "未返回等级" : "补查失败";
     const profile = `up:${c.uid}`;
@@ -362,6 +397,8 @@ export function createLookup(schedule: () => void) {
   }
   return {
     update,
+    down,
+    endScroll,
     project,
     reset,
     clearCache,

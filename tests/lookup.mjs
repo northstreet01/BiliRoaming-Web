@@ -67,6 +67,14 @@ try {
       return response(route, {
         card: { mid: params.get("mid"), level_info: { current_level: 2 } },
       });
+    if (aid === 61 || aid === 62)
+      return response(route, {
+        View: {
+          aid,
+          owner: { mid: aid * 11 },
+          tid_v2: aid === 61 ? 2071 : 2084,
+        },
+      });
     if (aid === 21) return response(route, { View: { aid } });
     if (aid === 22) return route.abort();
     if (aid === 23)
@@ -509,9 +517,13 @@ try {
       grid.style.cssText = "display:grid;grid-template-columns:repeat(3,1fr)";
       grid.innerHTML = html;
       window.steps = [];
+      window.times = [];
       new MutationObserver(() => {
         const count = grid.querySelectorAll(".brw-filtered").length;
-        if (count !== (window.steps.at(-1) ?? 0)) window.steps.push(count);
+        if (count !== (window.steps.at(-1) ?? 0)) {
+          window.steps.push(count);
+          window.times.push(performance.now());
+        }
       }).observe(grid, {
         attributes: true,
         attributeFilter: ["class"],
@@ -527,6 +539,13 @@ try {
     await page.waitForTimeout(100);
     await send({ type: "brw-status" });
   }
+  await until(() => calls.length >= offset + 3);
+  await page.locator("#c41").hover();
+  await page.locator("#c41 .brw-more").click();
+  await menu.getByText("子分区", { exact: true }).waitFor();
+  await until(() => calls.length >= offset + 4);
+  assert.equal((await send({ type: "brw-status" })).hidden, 0);
+  await page.keyboard.press("Escape");
   await page
     .locator(".feed-card.brw-filtered")
     .nth(5)
@@ -538,23 +557,128 @@ try {
   );
   assert.equal(calls.length - offset, 6);
   assert.equal((await send({ type: "brw-status" })).hidden, 6);
-  assert.deepEqual(steps, [3, 6]);
+  assert.deepEqual(steps, [6]);
   assert.deepEqual(early, ["loading", true, true]);
-  // Do not make the first result wait for a slow second request. Change
-  // the slot before publication: a result belongs to its video, not its node.
+  // Stay still longer than the old deadline. Neither a single wheel nor
+  // synthetic scrolling or popup polling should split a slow batch.
   slow.delete(3);
   await insert(card(53, 53, 583) + card(55, 55, 605) + card(3, 3, 33));
   await until(() => slow.has(3));
   await page.locator("#c55 h3 a").evaluate((a) => (a.href = "/video/av56"));
+  await page.mouse.move(300, 120);
+  await page.mouse.wheel(0, 18);
+  for (let i = 0; i < 9; i++) {
+    await page.waitForTimeout(240);
+    await page.evaluate(() =>
+      window.dispatchEvent(new WheelEvent("wheel", { deltaY: 24 })),
+    );
+    assert.equal((await send({ type: "brw-status" })).hidden, 6);
+  }
+  await visible(53, true);
+  slow.get(3)();
   await visible(53, false);
   await visible(55, true);
-  await visible(3, true);
-  assert.equal((await send({ type: "brw-status" })).hidden, 7);
-  await set({ lookup: false });
-  slow.get(3)();
-  await visible(53, true);
+  await visible(3, false);
+  assert.equal((await send({ type: "brw-status" })).hidden, 8);
+  assert.deepEqual(await page.evaluate(() => window.steps), [6, 8]);
+  console.log("PASS idle slow batch; recycled slot remains visible");
+
+  const resetGrid = async (html) => {
+    await set({ lookup: false, zones: "", minLevel: 0 });
+    await page.locator(".brw-filtered").first().waitFor({ state: "detached" });
+    await page.locator(".container").evaluate((grid, html) => {
+      grid.innerHTML = html;
+      window.steps = [];
+      window.times = [];
+    }, html);
+  };
+  // The first response already blocks 61. Only 62 needs a profile after
+  // its video identifies the owner. Do not release 61 in between.
+  await resetGrid(
+    card(61, 61, 671) +
+      card(62, 62, 682).replace(/<a href="https:.*?<\/a>/, ""),
+  );
+  const chain = calls.length;
+  await set({ lookup: true, zones: "游戏", minLevel: 4 });
+  await visible(62, false);
+  assert.deepEqual(
+    calls.slice(chain).map(([url]) => url.slice(api.length)),
+    ["view/detail?aid=61", "view/detail?aid=62", "card?mid=682"],
+  );
+  assert.deepEqual(await page.evaluate(() => window.steps), [2]);
+  console.log("PASS detail → UID → profile stays in the same batch");
+
+  // Use real input, starting before the first hidden card. Keep the whole
+  // set in view while the document moves, then stop with work outstanding.
+  const scrolling = [41, 43, 45, 47, 49, 51, 53, 55];
+  await resetGrid(scrolling.map((n) => card(n, n, n * 11)).join(""));
+  await page.evaluate(() => {
+    document.body.style.minHeight = "200vh";
+  });
+  const scrolled = calls.length;
+  await set({ lookup: true, zones: "游戏" });
+  await until(() => calls.length > scrolled);
+  const began = await page.evaluate(() => performance.now());
+  for (let i = 0; i < 14; i++) {
+    await page.mouse.wheel(0, 3);
+    await page.waitForTimeout(230);
+  }
+  const during = await page.evaluate(() => ({
+    steps: window.steps,
+    times: window.times,
+    y: scrollY,
+  }));
   console.log(
-    "PASS bounded batch while waiting for a slow response; recycled slot remains visible",
+    "scrolling: cumulative hidden and elapsed ms",
+    during.steps,
+    during.times.map((t) => Math.round(t - began)),
+  );
+  assert.ok(during.y > 0);
+  assert.equal(during.steps.length, 2);
+  assert.ok(during.steps[0] > 0 && during.steps[1] < scrolling.length);
+  assert.ok(
+    during.times[0] - began >= 1480 &&
+      during.times[1] - during.times[0] >= 1480,
+  );
+  await visible(55, false);
+  assert.deepEqual(await page.evaluate(() => window.steps), [
+    ...during.steps,
+    scrolling.length,
+  ]);
+  assert.equal(calls.length - scrolled, scrolling.length);
+  console.log(
+    "PASS continuous downward input flushes every 1.5s, then a single final batch",
+  );
+  // Bewly's inner viewport: flush completed work even when the remaining
+  // request is slow and there are no new cards or popup polls to wake us.
+  await resetGrid("");
+  slow.delete(5);
+  await page.evaluate(() => {
+    const host = document.createElement("div");
+    host.id = "bewly";
+    document.body.prepend(host);
+    const shadow = host.attachShadow({ mode: "open" });
+    const wrap = (i) =>
+      `<div id="c${i}" style="height:110px"><div class="video-card"><h3><a href="/video/av${i}">视频 ${i}</a></h3></div></div>`;
+    shadow.innerHTML = `<div id="bewly-wrapper"><main data-overlayscrollbars-viewport style="height:500px;overflow:auto"><div class="home-tabs-inside"><button class="tab-activated">个性推荐</button></div><div class="grid-adaptive">${wrap(71) + wrap(5)}</div><div style="height:800px"></div></main></div>`;
+    window.scrollTo(0, 0);
+  });
+  await set({ lookup: true, zones: "游戏" });
+  await until(() => slow.has(5));
+  await page.mouse.move(240, 180);
+  for (let i = 0; i < 7; i++) {
+    await page.mouse.wheel(0, 4);
+    await page.waitForTimeout(245);
+  }
+  assert.ok(
+    await page.locator("#bewly main").evaluate((el) => el.scrollTop > 0),
+  );
+  assert.equal(await page.locator("#c71").isVisible(), false);
+  await visible(5, true);
+  slow.get(5)();
+  await visible(5, false);
+  console.log(
+    "PASS Bewly inner scrolling flushes pending matches while the next request is slow",
   );
   console.log(
     "PASS offline lookup: privacy, dedup, thresholds, subzone, undo, recycling, opt-out, type filters, Cat chips",

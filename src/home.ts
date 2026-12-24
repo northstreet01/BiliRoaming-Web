@@ -285,13 +285,15 @@ function render() {
     menuVideo,
     list,
     restoredCards,
+    decide,
   );
   result.reused = reused;
   result.requests = lookup.requests;
   if (opened)
     updateMenu(
       opened.btn,
-      opened.card,
+      // Quick-add can use the requested fields without filtering half a page.
+      lookup.project(opened.card, true),
       !menuVideo
         ? ""
         : `${zoneField}：${lookup.detailState(opened.card, settings.lookup)}`,
@@ -619,14 +621,14 @@ function afterScroll(event: Event) {
 }
 // A short or completely filtered grid can have no scroll range. Observe
 // intent without consuming input or moving the document/Bewly viewport.
-function downward(event: Event) {
+function downward(event: Event, allowRefill = true) {
   if (
     !event.isTrusted ||
     event.defaultPrevented ||
     document.hidden ||
     !settings.enabled ||
     !report.home ||
-    !report.hidden ||
+    (!report.hidden && !settings.lookup) ||
     revealed
   )
     return;
@@ -650,11 +652,14 @@ function downward(event: Event) {
     )
       return;
   }
-  refill.down();
+  // There may be zero hidden cards until the first batch is committed.
+  if (settings.lookup) lookup.down();
+  if (allowRefill && report.hidden) refill.down();
 }
 window.addEventListener(
   "wheel",
   (e) => {
+    if (e.isTrusted && e.deltaY < -Math.abs(e.deltaX)) lookup.endScroll();
     if (
       !e.ctrlKey &&
       !e.shiftKey &&
@@ -668,7 +673,6 @@ window.addEventListener(
 );
 window.addEventListener("keydown", (e) => {
   if (
-    !e.repeat &&
     !e.isComposing &&
     !e.ctrlKey &&
     !e.shiftKey &&
@@ -676,12 +680,16 @@ window.addEventListener("keydown", (e) => {
     !e.metaKey &&
     ["PageDown", "End", "ArrowDown", " "].includes(e.key)
   )
-    downward(e);
+    downward(e, !e.repeat);
+  else if (e.isTrusted && ["PageUp", "ArrowUp", "Home"].includes(e.key))
+    lookup.endScroll();
 });
-let touchY: number | undefined;
+let touchY: number | undefined,
+  firstMove = true;
 window.addEventListener(
   "touchstart",
   (e) => {
+    firstMove = true;
     touchY =
       e.isTrusted && e.touches.length === 1 ? e.touches[0].clientY : undefined;
   },
@@ -691,10 +699,13 @@ window.addEventListener(
   "touchmove",
   (e) => {
     if (e.touches.length !== 1) touchY = undefined;
-    if (touchY !== undefined && touchY - e.touches[0].clientY > 12) {
-      touchY = undefined;
-      downward(e);
-    }
+    if (!e.isTrusted || touchY === undefined) return;
+    const delta = touchY - e.touches[0].clientY;
+    if (Math.abs(delta) <= 12) return;
+    touchY = e.touches[0].clientY;
+    if (delta < 0) return lookup.endScroll();
+    downward(e, firstMove);
+    firstMove = false;
   },
   { passive: true },
 );
