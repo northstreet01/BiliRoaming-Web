@@ -2,7 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { compile, defaults, playCount } from "../src/filter.ts";
 import { createLookup } from "../src/lookup.ts";
-import { coverage, diagnose, emptyReport, zoneSummary } from "../src/report.ts";
+import {
+  coverage,
+  diagnose,
+  emptyReport,
+  levelSummary,
+  zoneSummary,
+} from "../src/report.ts";
 
 const setup = (zones) => {
   const lookup = createLookup(() => {});
@@ -87,4 +93,74 @@ test("未查询不是失败，非视频跳过视频门槛", () => {
   assert.equal(result.verdict, "保留 · 未命中规则");
   assert.equal(result.note, "");
   assert.deepEqual(result.rows, []);
+});
+
+test("等级状态只统计门槛适用的普通视频；Lv0 是已识别，未授权不查资料", () => {
+  const { s, lookup } = setup("");
+  const cards = [
+    { video: "av1" },
+    { video: "av2", level: 0 },
+    {},
+    { live: true },
+    { ad: true },
+    { kind: "bangumi" },
+  ];
+  for (const minLevel of [0, 4]) {
+    const r = emptyReport("ready");
+    coverage(r, { ...s, minLevel }, cards, lookup);
+    assert.equal(
+      levelSummary(r),
+      minLevel ? "等级信息不足：未开启补全 1 · 无视频 ID 1" : "",
+    );
+    assert.equal(r.fields["等级"], 1);
+    assert.equal(r.totals["等级"], 3);
+  }
+  assert.equal(lookup.requests, 0);
+});
+
+test("同一作者的卡片可等待同一详情；单独的菜单请求不影响补位轮次", async (t) => {
+  globalThis.document = { hidden: false };
+  globalThis.innerWidth = 1200;
+  globalThis.innerHeight = 720;
+  const lookup = createLookup(() => {});
+  t.after(() => {
+    lookup.reset();
+    delete globalThis.innerWidth;
+    delete globalThis.innerHeight;
+    delete globalThis.document;
+  });
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ code: 0, data: { View: { aid: 1, owner: { mid: 99 } } } }),
+  );
+  const el = {
+    classList: { contains: () => false },
+    closest: () => null,
+    checkVisibility: () => true,
+    getBoundingClientRect: () => ({
+      width: 100,
+      height: 100,
+      left: 1,
+      right: 101,
+      top: 0,
+      bottom: 100,
+    }),
+  };
+  const first = { video: "av1", uid: "11" },
+    second = { video: "av2", uid: "11", category: "知识" };
+  const cards = new Map([
+    [el, first],
+    [{ ...el }, second],
+  ]);
+  const s = { ...defaults, lookup: true };
+  lookup.update(cards, s, "av1");
+  assert.equal(lookup.filtering, false);
+  lookup.update(cards, { ...s, zones: "游戏", minLevel: 4 });
+  assert.equal(lookup.filtering, true);
+  assert.equal(lookup.levelState(second, true), "正在查视频");
+  assert.equal(lookup.detailState(second, true), "未补查");
+  await new Promise((resolve) => setImmediate(resolve));
+  lookup.update(new Map([[el, first]]), { ...s, minLevel: 4 });
+  assert.equal(lookup.levelState(first, true), "资料冲突");
+  assert.equal(lookup.filtering, false);
+  assert.equal(lookup.requests, 1);
 });

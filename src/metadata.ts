@@ -1,4 +1,4 @@
-import { pageZone, zoneFor } from "./zones.ts";
+import { resolveZone } from "./zones.ts";
 import type { Card } from "./filter.ts";
 
 export function videoId(href?: string) {
@@ -71,16 +71,15 @@ export function parseInfo(key: string, data?: Payload): Info | undefined {
     const uid = mid(key.slice(3));
     const n = level(data?.card, uid);
     if (n != null) return { uid, level: n };
-    return;
+    // Valid profile without a public level is not a network failure.
+    return uid && mid(data?.card?.mid) === uid ? {} : undefined;
   }
   const v = data?.View;
   if (!v || (key.startsWith("BV") ? v.bvid !== key : `av${mid(v.aid)}` !== key))
     return;
   const uid = mid(v.owner?.mid);
   const name = typeof v.tname_v2 === "string" ? v.tname_v2.trim() : "";
-  const zone =
-    zoneFor(v.tid_v2) ??
-    (name && name.length <= 40 ? pageZone(name) : undefined);
+  const zone = resolveZone(v.tid_v2, name);
   const n = level(data?.Card?.card, uid);
   const { width: w, height: h, rotate } = v.dimension ?? {};
   let vertical: boolean | undefined;

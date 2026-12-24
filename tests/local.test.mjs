@@ -150,3 +150,84 @@ test("首屏转换结构、无效响应和超限输入安全降级", () => {
   assert.equal(parseRows(Array(201).fill(row)).size, 0);
   assert.equal(sample(...Array(400).fill(item)).length, 200);
 });
+
+test("首屏和后续推荐并存时按视频和 UID 补齐，不覆盖新播放量或拼接冲突标识", () => {
+  const first = {
+    goto: "av",
+    aid: 1,
+    bvid: bv,
+    author: item.owner,
+    stats: { view: 1234 },
+    args: { rname: "射击游戏" },
+  };
+  const rows = (override = {}) =>
+    parseRows(
+      feedRows("/", {
+        __pinia: {
+          feed: {
+            data: {
+              recommend: {
+                item: [{ ...item, tid_v2: 1008, owner: { mid: 11 } }],
+              },
+              head: {
+                recommend: [
+                  { ...first, ...override },
+                  { ...first, aid: 2, bvid: undefined },
+                ],
+              },
+            },
+          },
+        },
+      }),
+    );
+  const result = rows();
+  for (const key of [bv, "av1", "av2"]) {
+    assert.equal(result.get(key)?.level, 0);
+    assert.equal(result.get(key)?.subcategory, "射击游戏");
+  }
+  assert.equal(result.get(bv).views, 0);
+  for (const bad of [
+    { author: { ...item.owner, mid: 12 } },
+    { aid: 3 },
+    { bvid: "BV1234567891" },
+    { isAd: true },
+  ]) {
+    const other = rows(bad).get(bv);
+    assert.equal(other?.level, undefined);
+    assert.equal(other?.subcategory, undefined);
+  }
+});
+test("页面和详情中的一级 ID 不覆盖相符子分区名，也不能跨区拼接", () => {
+  for (const [name, child] of [
+    ["射击游戏", "射击游戏"],
+    ["应试教育", undefined],
+  ]) {
+    const card = parseRows([{ ...row, tid_v2: 1008, name }]).get(bv);
+    assert.equal(card.category, "游戏");
+    assert.equal(card.subcategory, child);
+  }
+});
+
+test("首屏出现重复 ID 后丢弃以前保留的资料；两批合计最多 200 条", () => {
+  const local = createLocal();
+  const first = { ...row, head: true };
+  const input = new Map([[1, { video: bv }]]);
+  assert.equal(local.project(input, [first]).get(1).level, 0);
+  assert.equal(
+    local.project(input, [first, { ...first, uid: 88 }]).get(1).level,
+    undefined,
+  );
+  assert.equal(local.project(input, []).get(1).level, undefined);
+  const rows = feedRows("/", {
+    __pinia: {
+      feed: {
+        data: {
+          recommend: { item: Array(150).fill(item) },
+          head: { recommend: Array(100).fill({ ...item, author: item.owner }) },
+        },
+      },
+    },
+  });
+  assert.equal(rows.length, 200);
+  assert.equal(rows.filter((r) => r.head).length, 50);
+});

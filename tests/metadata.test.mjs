@@ -149,3 +149,11 @@ test("同一页面限次，轮询不重置上限，拒绝后停止", async (t) =
   assert.equal(calls, 49);
   lookup.reset();
 });
+
+test("详情中的一级分区 ID 与同父级子分区名互补", () => {
+  const read = (name) =>
+    parseInfo(id, { View: { bvid: id, tid_v2: 1008, tname_v2: name } });
+  assert.equal(read("射击游戏").subcategory, "射击游戏");
+  assert.equal(read("应试教育").subcategory, undefined);
+  assert.equal(read("应试教育").category, "游戏");
+});

@@ -29,6 +29,7 @@ export function emptyReport(
     requests: 0,
     plays: { exact: 0, estimated: 0, missing: 0, deferred: 0 },
     zoneGaps: {} as Record<string, number>,
+    levelGaps: {} as Record<string, number>,
     kept: 0,
     matched: 0,
     hidden: 0,
@@ -40,15 +41,15 @@ export function emptyReport(
   };
 }
 export type Report = ReturnType<typeof emptyReport>;
-type ZoneStatus = Pick<
+type LookupStatus = Pick<
   ReturnType<typeof createLookup>,
-  "zoneGap" | "detailState"
+  "zoneGap" | "detailState" | "levelState"
 >;
 export function coverage(
   report: Report,
   s: Settings,
   cards: Card[],
-  lookup?: ZoneStatus,
+  lookup?: LookupStatus,
 ) {
   const content = cards.filter((c) => !isEntry(c));
   const videos = content.filter((c) => !c.ad && !c.live && !c.kind);
@@ -63,6 +64,10 @@ export function coverage(
         const state = lookup.detailState(c, s.lookup);
         report.zoneGaps[state] = (report.zoneGaps[state] ?? 0) + 1;
       }
+    }
+    if (lookup && s.enabled && s.minLevel && c.level == null) {
+      const state = lookup.levelState(c, s.lookup);
+      report.levelGaps[state] = (report.levelGaps[state] ?? 0) + 1;
     }
     if (c.views == null) report.plays.missing++;
     else if (!c.rounded) report.plays.exact++;
@@ -108,11 +113,17 @@ export function coverage(
   }
   return missing;
 }
-export function zoneSummary({ zoneGaps }: Report) {
-  const text = Object.entries(zoneGaps ?? {})
+function gapSummary(label: string, counts: Record<string, number>) {
+  const text = Object.entries(counts ?? {})
     .map(([name, n]) => `${name} ${n}`)
     .join(" · ");
-  return text ? `分区信息不足：${text}` : "";
+  return text ? `${label}信息不足：${text}` : "";
+}
+export function zoneSummary({ zoneGaps }: Report) {
+  return gapSummary("分区", zoneGaps);
+}
+export function levelSummary({ levelGaps }: Report) {
+  return gapSummary("等级", levelGaps);
 }
 export function viewSummary({ plays }: Report) {
   if (!plays) return "";
@@ -130,7 +141,7 @@ export function diagnose(
   raw: Card,
   local: Card,
   reason: string,
-  lookup: ZoneStatus,
+  lookup: LookupStatus,
 ) {
   const single = emptyReport("ready");
   const missing = coverage(single, s, [c], lookup);
@@ -154,7 +165,11 @@ export function diagnose(
     rows.push(
       [
         "UP 主等级",
-        c.level == null ? "未取得" : `Lv${c.level} · ${source("level")}`,
+        c.level == null
+          ? s.minLevel
+            ? lookup.levelState(c, s.lookup)
+            : "未取得"
+          : `Lv${c.level} · ${source("level")}`,
       ],
       [
         "播放量",

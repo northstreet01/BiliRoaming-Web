@@ -48,7 +48,9 @@ function position(el: HTMLElement) {
 // reference across an await: a virtual slot may already show another video.
 export function createLookup(schedule: () => void) {
   const videos = new Map<string, Info | undefined>();
-  const levels = new Map<string, number | undefined>();
+  // null: valid profile with no level; undefined entry: request failed.
+  const levels = new Map<string, number | null | undefined>();
+  const withDetails = new Map<string, string>();
   let running: { key: string; controller: AbortController } | undefined;
   let timer = 0,
     next = 0,
@@ -56,12 +58,15 @@ export function createLookup(schedule: () => void) {
     requests = 0,
     failures = 0,
     consecutive = 0;
+  let filtering = false;
   let stopped = "";
   let zoneRules = "";
   const needsChild = new Set<string>();
   const queue = new Set<string>();
   function pause() {
+    filtering = false;
     queue.clear();
+    withDetails.clear();
     clearTimeout(timer);
     running?.controller.abort();
     running = undefined;
@@ -119,7 +124,8 @@ export function createLookup(schedule: () => void) {
     }
     if (controller.signal.aborted) return;
     running = undefined;
-    if (key.startsWith("up:")) levels.set(key.slice(3), info?.level);
+    if (key.startsWith("up:"))
+      levels.set(key.slice(3), info ? (info.level ?? null) : undefined);
     else videos.set(key, info);
     if (info?.uid && info.level != null) levels.set(info.uid, info.level);
     if (info && Object.keys(info).length) consecutive = 0;
@@ -139,6 +145,8 @@ export function createLookup(schedule: () => void) {
   ) {
     clearTimeout(timer);
     queue.clear();
+    withDetails.clear();
+    filtering = false;
     // A page badge may supply only the parent. Only request the missing
     // child when a keyword could match one of this parent's subzones.
     if (zoneRules !== s.zones) {
@@ -170,7 +178,6 @@ export function createLookup(schedule: () => void) {
       top: number;
       left: number;
     }[] = [];
-    const withDetails = new Set<string>();
     const uidRule = list && !!s.block.trim();
     const timeRule = list && !!(s.minSeconds || s.maxSeconds);
     if (
@@ -199,16 +206,23 @@ export function createLookup(schedule: () => void) {
             (s.vertical && c.vertical == null)) &&
           !videos.has(c.video);
         const needLevel =
-          s.minLevel && c.level == null && (!c.uid || !levels.has(c.uid));
+          s.minLevel &&
+          c.level == null &&
+          (!c.uid || (!levels.has(c.uid) && !ownerConflict(c)));
         if (!detail && !needLevel) continue;
         const pos = position(el);
         if (!pos) continue;
         if (detail || !c.uid) {
           if (videos.has(c.video)) continue;
-          if (c.uid) withDetails.add(c.uid);
+          if (c.uid && (!withDetails.has(c.uid) || running?.key === c.video))
+            withDetails.set(c.uid, c.video);
           pending.push({ key: c.video, ...pos });
         } else pending.push({ key: `up:${c.uid}`, uid: c.uid, ...pos });
       }
+    // Menu-only lookups and exhausted queues cannot keep a refill round open.
+    filtering =
+      pending.length > 0 &&
+      (spent < LIMIT || pending.some((p) => p.key === running?.key));
     pending.sort(
       (a, b) => a.partial - b.partial || a.top - b.top || a.left - b.left,
     );
@@ -253,10 +267,39 @@ export function createLookup(schedule: () => void) {
         return "资料冲突";
       return "未返回字段";
     }
+    return requestState(id);
+  }
+  function requestState(id: string) {
     if (running?.key === id) return "补查中";
     if (stopped) return "已停止补全";
     if (spent >= LIMIT) return "已达上限";
     return queue.has(id) ? "排队中" : "未补查";
+  }
+  function ownerConflict(c: Card) {
+    const uid = c.video && videos.get(c.video)?.uid;
+    return !!(uid && c.uid && c.uid !== uid);
+  }
+  // An enabled level rule may be waiting for the profile, for the video
+  // to identify its owner, or for another visible video by that same UP.
+  function levelState(c: Card, enabled: boolean) {
+    if (!c.video) return "无视频 ID";
+    if (!enabled) return "未开启补全";
+    if (ownerConflict(c)) return "资料冲突";
+    if (!c.uid) {
+      if (videos.has(c.video))
+        return videos.get(c.video) ? "未返回 UID" : "补查失败";
+      const state = requestState(c.video);
+      return state === "补查中" ? "正在查视频" : state;
+    }
+    if (levels.has(c.uid))
+      return levels.get(c.uid) === null ? "未返回等级" : "补查失败";
+    const profile = `up:${c.uid}`;
+    const key =
+      running?.key === profile ? profile : (withDetails.get(c.uid) ?? profile);
+    const state = requestState(key);
+    if (state === "补查中")
+      return key === profile ? "正在查 UP 主" : "正在查视频";
+    return state;
   }
   return {
     update,
@@ -267,6 +310,10 @@ export function createLookup(schedule: () => void) {
     more,
     zoneGap,
     detailState,
+    levelState,
+    get filtering() {
+      return filtering;
+    },
     get requests() {
       return requests;
     },

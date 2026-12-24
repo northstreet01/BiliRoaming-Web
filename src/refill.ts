@@ -151,6 +151,7 @@ export function createRefill(schedule: () => void) {
     active: boolean,
     environment: string,
     page: Page,
+    filtering = false,
   ): RefillState {
     if (!cards.size) return reset();
     const grids = new Set<HTMLElement>();
@@ -181,6 +182,10 @@ export function createRefill(schedule: () => void) {
     if (!active || !needsMore(grid, viewport, cards, page)) {
       // A newly added row can look full until its metadata arrives. Keep
       // the round's budget until the list has actually stayed full.
+      if (root && active && filtering) {
+        settled = 0;
+        return "idle";
+      }
       if (root) {
         settled ||= now;
         if (now - settled >= STALL) return reset();

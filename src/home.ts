@@ -22,6 +22,7 @@ import {
   emptyReport,
   status,
   viewSummary,
+  levelSummary,
   zoneSummary,
 } from "./report.ts";
 let settings = { ...defaults },
@@ -287,6 +288,7 @@ function render() {
     settings.enabled && result.hidden > 0,
     result.environment,
     type,
+    lookup.filtering,
   );
   report = result;
   if (bewly || list) return;
@@ -320,10 +322,12 @@ function render() {
   const fields = Object.entries(result.fields)
     .map(([k, n]) => `${k} ${n}/${result.totals[k]}`)
     .join("　");
-  const zones = zoneSummary(result);
+  const gaps = [zoneSummary(result), levelSummary(result)]
+    .filter(Boolean)
+    .join("\n");
   setText(
     details,
-    `${reasons ? "命中原因：" + reasons : "尚未命中规则"}\n字段识别：${fields}\n${viewSummary(result)}${zones ? "\n" + zones : ""}\n本地补齐 ${result.reused} 张 · 本页补查 ${result.requests} 次\n缺失字段跳过对应条件。鼠标移到封面左上角，点 ••• 添加屏蔽。`,
+    `${reasons ? "命中原因：" + reasons : "尚未命中规则"}\n字段识别：${fields}\n${viewSummary(result)}${gaps ? "\n" + gaps : ""}\n本地补齐 ${result.reused} 张 · 本页补查 ${result.requests} 次\n缺失字段跳过对应条件。鼠标移到封面左上角，点 ••• 添加屏蔽。`,
   );
 }
 function run() {
@@ -419,6 +423,8 @@ function watch() {
           "data-channel-name",
           "data-rcmd-reason",
           "data-up-level",
+          "data-author-level",
+          "title",
           "hidden",
           "aria-hidden",
         ],
@@ -439,6 +445,7 @@ function watch() {
         "data-category-name",
         "data-up-level",
         "data-author-level",
+        "data-tid-v2",
         "data-play-count",
         ...(scope() === "related"
           ? [

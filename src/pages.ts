@@ -1,7 +1,7 @@
 import type { Card } from "./filter.ts";
 import { duration, playCount } from "./filter.ts";
 import { videoId } from "./metadata.ts";
-import { pageZone } from "./zones.ts";
+import { authorLevel, cardZone } from "./fields.ts";
 
 export const lists = {
   related: {
@@ -77,10 +77,8 @@ export function readList(el: HTMLElement, type: keyof typeof lists): Card {
     )?.[1],
     ...playCount(value ?? ""),
     seconds: duration(text(el, ".duration") ?? ""),
-    level: /^[0-6]$/.test(el.dataset.upLevel ?? "")
-      ? Number(el.dataset.upLevel)
-      : undefined,
-    ...pageZone(el.dataset.rname?.trim()),
+    level: authorLevel(el, el, popular ? ".up-name" : ".upname"),
+    ...cardZone(el),
     ...labels(el),
   };
 }

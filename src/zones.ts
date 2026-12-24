@@ -364,9 +364,27 @@ const byChild = new Map(
     .filter((z) => z.subcategory)
     .map((z) => [z.subcategory, z.category]),
 );
-export function pageZone(category?: string) {
-  const parent = category && byChild.get(category);
+function pageZone(category: string) {
+  const parent = byChild.get(category);
   return parent ? { category: parent, subcategory: category } : { category };
+}
+// A v2 parent and a named child can describe the same video. Do not
+// attach a child from an unrelated parent or override a specific v2 ID.
+export function resolveZone(id: unknown, ...labels: (string | undefined)[]) {
+  let zone = zoneFor(id);
+  for (const label of labels) {
+    const name = label?.trim();
+    if (!name || name.length > 40) continue;
+    const candidate = pageZone(name);
+    if (
+      !zone ||
+      (candidate.category === zone.category &&
+        !zone.subcategory &&
+        candidate.subcategory)
+    )
+      zone = candidate;
+  }
+  return zone;
 }
 export function zoneFor(id: unknown) {
   return typeof id === "number" ? names.get(id) : undefined;

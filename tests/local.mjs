@@ -46,7 +46,8 @@ try {
   });
   const card = (id) =>
     `<div class="feed-card" id="c${id}"><div class="bili-video-card"><h3 class="bili-video-card__info--tit"><a href="/video/av${id}">样本 ${id}</a></h3><a href="https://space.bilibili.com/${id * 11}">作者</a><span class="bili-video-card__stats--text">1万</span></div></div>`;
-  let items = [];
+  let items = [],
+    head = [];
   let grid = [1, 2, 3].map(card).join("");
   const counts = new Map([
     [3, 10001],
@@ -61,7 +62,7 @@ try {
     if (url === root)
       return route.fulfill({
         contentType: "text/html;charset=utf-8",
-        body: `<script>window.__pinia={feed:{data:{recommend:{item:${JSON.stringify(items)}}}}};window.replies=[];window.addEventListener('brw-feed',e=>replies.push(e.detail));</script><main class="feed2"><div class="container">${grid}</div></main>`,
+        body: `<script>window.__pinia={feed:{data:{recommend:{item:${JSON.stringify(items)}},head:{recommend:${JSON.stringify(head)}}}}};window.replies=[];window.addEventListener('brw-feed',e=>replies.push(e.detail));</script><main class="feed2"><div class="container">${grid}</div></main>`,
       });
     if (url === root + "video/av99")
       return route.fulfill({
@@ -127,6 +128,55 @@ try {
   await page.waitForTimeout(120);
   assert.equal((await status()).requests, 1);
   requests.length = 0;
+  // Feed rows 1 and 2 only have a parent zone. The first screen supplies
+  // the missing child, a level zero, and the third video's whole record.
+  items = [1, 2].map((id) => ({
+    goto: "av",
+    id,
+    owner: { mid: id * 11 },
+    tid_v2: 1008,
+  }));
+  head = [1, 2, 3].map((aid) => ({
+    goto: "av",
+    aid,
+    author: { mid: aid * 11, level_info: { current_level: aid === 2 ? 0 : 6 } },
+    args: { rname: aid === 1 ? "射击游戏" : "单机主机类游戏" },
+    stats: { view: 12000 },
+  }));
+  await set({ zones: "射击游戏" });
+  await load();
+  await set({ lookup: true });
+  await waitCalls(0);
+  const joined = await status();
+  assert.equal(joined.fields["子分区"], 3);
+  assert.equal(joined.fields["等级"], 3);
+  assert.deepEqual(joined.reasons, { 分区: 1, "UP 主等级": 1 });
+  assert.equal(joined.kept, 1);
+  console.log(
+    "PASS both feed lists: 3/3 children and levels, 2 hidden, 0 public lookups",
+  );
+  head = [];
+  items = [];
+  await set({ lookup: false });
+  await load();
+  const first = page.locator("#c1");
+  await first.evaluate((el) => {
+    el.dataset.rname = "射击游戏";
+    el.dataset.tidV2 = "1010";
+  });
+  await page.locator(".brw-details").waitFor({ state: "attached" });
+  await first.waitFor();
+  await popup.getByText(/等级信息不足：未开启补全 3/).waitFor();
+  await first.evaluate((el) => (el.dataset.tidV2 = "1008"));
+  await first.waitFor({ state: "hidden" });
+  await first.evaluate((el) => (el.dataset.tidV2 = "1010"));
+  await first.waitFor();
+  await first.evaluate((el) => (el.dataset.authorLevel = "Lv.0"));
+  await first.waitFor({ state: "hidden" });
+  await first.evaluate((el) => (el.dataset.authorLevel = "6"));
+  await first.waitFor();
+  assert.deepEqual(requests, []);
+  await set({ zones: "游戏" });
   items = [item(1, 6, 2071), item(2, 0), item(3, 6, 2084, 9999)];
   await load();
   const result = await status();
@@ -155,6 +205,36 @@ try {
   assert.equal(b.reused, 3);
   await page.locator("#b1 a").evaluate((a) => (a.href = "/video/av55"));
   await page.locator("#b1").waitFor({ state: "visible" });
+  const slot = page.locator("#b1");
+  await slot.evaluate((el) => {
+    el.querySelector(".video-card").insertAdjacentHTML(
+      "beforeend",
+      `<a class="channel-name" href="https://space.bilibili.com/88" title="Lv0">Lv0<i class="vip-level-1"></i><i class="fan-medal level-1"></i><i class="badge"></i></a>`,
+    );
+    el.dataset.authorLevel = "Lv.0";
+  });
+  await slot.waitFor({ state: "hidden" });
+  await slot.evaluate((el) => delete el.dataset.authorLevel);
+  await slot.waitFor();
+  const badge = slot.locator(".channel-name i:last-child");
+  await badge.evaluate((el) => (el.className = "icon-level-2"));
+  await slot.waitFor({ state: "hidden" });
+  await badge.evaluate((el) => (el.className = "level_6"));
+  await slot.waitFor();
+  await badge.evaluate((el) => (el.title = "Lv0"));
+  await slot.evaluate((el) => (el.dataset.upLevel = "0"));
+  await page.waitForTimeout(100);
+  assert.ok(await slot.isVisible()); // conflicting badges
+  await badge.evaluate((el) => (el.className = "badge"));
+  await slot.waitFor({ state: "hidden" });
+  await slot.evaluate((el) => {
+    delete el.dataset.upLevel;
+    el.querySelector(".channel-name").remove();
+  });
+  await slot.waitFor();
+  console.log(
+    "PASS Bewly slot / badge changes, Lv0, conflicts, name and medal exclusions",
+  );
   await page.locator(".grid-adaptive").evaluate((grid) => {
     window.__pinia.feed.data.recommend.item = [
       { id: 55, goto: "av", tid_v2: 2071, owner: { mid: 88 } },

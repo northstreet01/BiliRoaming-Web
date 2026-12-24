@@ -47,6 +47,11 @@ try {
     if (!url.startsWith(api)) return route.abort();
     const params = new URL(url).searchParams;
     const aid = Number(params.get("aid"));
+    if (params.get("mid") === "341") {
+      await new Promise((resolve) => slow.set(341, resolve));
+      return response(route, { card: { mid: 341 } });
+    }
+    if (params.get("mid") === "352") return route.abort();
     if (params.has("mid"))
       return response(route, {
         card: { mid: params.get("mid"), level_info: { current_level: 2 } },
@@ -229,7 +234,44 @@ try {
   await visible(9, false);
   await page.locator("#c9").evaluate((n) => delete n.dataset.rname);
   await visible(9, true);
-  await set({ zones: "知识" });
+  await set({ zones: "射击游戏", minLevel: 4 });
+  const slot = page.locator("#c9");
+  await slot.evaluate((el) => {
+    el.dataset.tidV2 = "1008";
+    el.dataset.categoryName = "射击游戏";
+  });
+  await visible(9, false);
+  await slot.evaluate((el) => delete el.dataset.categoryName);
+  await visible(9, true);
+  await slot.evaluate((el) => (el.dataset.authorLevel = "Lv0"));
+  await visible(9, false);
+  await slot.evaluate((el) => delete el.dataset.authorLevel);
+  await visible(9, true);
+  await set({
+    minLevel: 0,
+    live: true,
+    channels: "原创频道",
+    reasons: "同城推荐",
+  });
+  for (const [key, value] of [
+    ["channelName", "原创频道"],
+    ["rcmdReason", "同城推荐"],
+  ]) {
+    await slot.evaluate((el, [k, v]) => (el.dataset[k] = v), [key, value]);
+    await visible(9, false);
+    await slot.evaluate((el, k) => delete el.dataset[k], key);
+    await visible(9, true);
+  }
+  await slot
+    .locator("h3 a")
+    .evaluate((a) => (a.href = "https://live.bilibili.com/99?from=home"));
+  await visible(9, false);
+  await slot
+    .locator("h3 a")
+    .evaluate((a) => (a.href = "https://live.bilibili.com/blackboard/event"));
+  await visible(9, true);
+  await slot.locator("h3 a").evaluate((a) => (a.href = "/video/av9"));
+  await set({ zones: "知识", channels: "", reasons: "", live: false });
   await page.locator("#c9").evaluate((n) => (n.dataset.tidV2 = "2084"));
   await visible(9, false);
   await page.locator("#c9").evaluate((n) => delete n.dataset.tidV2);
@@ -360,6 +402,46 @@ try {
   assert.equal(calls.length - before, 3);
   console.log(
     "PASS single-card diagnosis, zone failure, conflict, missing child and no diagnostic requests",
+  );
+  await page.keyboard.press("Escape");
+  await set({ lookup: false, zones: "", minLevel: 4 });
+  await page.goto(root);
+  await page.locator(".brw-bar").waitFor();
+  await page
+    .locator(".container")
+    .evaluate(
+      (el, html) => (el.innerHTML = html),
+      [31, 32]
+        .map((n) =>
+          card(n, n, n * 11).replace(
+            'class="feed-card"',
+            'class="feed-card" data-tid-v2="2071" data-play-count="15678"',
+          ),
+        )
+        .join(""),
+    );
+  await page.getByText("查看详情").click();
+  await details.filter({ hasText: "等级信息不足：未开启补全 2" }).waitFor();
+  const profiles = calls.length;
+  await set({ lookup: true });
+  await until(() => slow.has(341));
+  await details.filter({ hasText: "正在查 UP 主 1 · 排队中 1" }).waitFor();
+  await openDiagnostic(31);
+  await menu.getByText("正在查 UP 主", { exact: true }).waitFor();
+  slow.get(341)();
+  await menu.getByText("未返回等级", { exact: true }).waitFor();
+  await details
+    .filter({ hasText: "等级信息不足：未返回等级 1 · 补查失败 1" })
+    .waitFor();
+  await menu.screenshot({ path: "output/playwright/level.png" });
+  assert.deepEqual(
+    calls.slice(profiles).map(([url]) => url),
+    [api + "card?mid=341", api + "card?mid=352"],
+  );
+  await visible(31, true);
+  await visible(32, true);
+  console.log(
+    "PASS per-profile queue, failure, valid missing level and no diagnostic requests",
   );
   console.log(
     "PASS offline lookup: privacy, dedup, thresholds, subzone, undo, recycling, opt-out, type filters, Cat chips",

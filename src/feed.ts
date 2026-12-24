@@ -42,30 +42,33 @@ export function feedRows(path: string, page: Page) {
   )
     return [];
   const items = data?.recommend?.item;
-  const head = home && !(Array.isArray(items) && items.length);
-  const list = home ? (head ? data?.head?.recommend : items) : state?.related;
-  if (!Array.isArray(list)) return [];
   const rows = [];
-  for (let i = 0; i < Math.min(200, list.length); i++) {
-    const v = list[i];
-    if (
-      !v ||
-      (home ? v.goto !== "av" : v.goto != null && v.goto !== "av") ||
-      v.isAd ||
-      v.is_stock
-    )
-      continue;
-    const owner = head ? v.author : v.owner;
-    rows.push({
-      bvid: scalar(v.bvid),
-      aid: scalar(home && !head ? (v.id ?? v.aid) : v.aid),
-      uid: scalar(owner?.mid),
-      level: scalar(owner?.level_info?.current_level),
-      views: scalar((head ? v.stats : v.stat)?.view),
-      seconds: scalar(v.duration),
-      tid_v2: scalar(v.tid_v2),
-      name: scalar(v.tname_v2 ?? v.args?.rname),
-    });
+  const sources = home ? [items, data?.head?.recommend] : [state?.related];
+  for (const [index, list] of sources.entries()) {
+    if (!Array.isArray(list)) continue;
+    const head = index === 1;
+    for (let i = 0; i < Math.min(200, list.length) && rows.length < 200; i++) {
+      const v = list[i];
+      if (
+        !v ||
+        (home ? v.goto !== "av" : v.goto != null && v.goto !== "av") ||
+        v.isAd ||
+        v.is_stock
+      )
+        continue;
+      const owner = head ? v.author : v.owner;
+      rows.push({
+        ...(head ? { head: true } : {}),
+        bvid: scalar(v.bvid),
+        aid: scalar(home && !head ? (v.id ?? v.aid) : v.aid),
+        uid: scalar(owner?.mid),
+        level: scalar(owner?.level_info?.current_level),
+        views: scalar((head ? v.stats : v.stat)?.view),
+        seconds: scalar(v.duration),
+        tid_v2: scalar(v.tid_v2),
+        name: scalar(v.tname_v2 ?? v.args?.rname),
+      });
+    }
   }
   return rows;
 }

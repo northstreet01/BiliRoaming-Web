@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "BiliRoaming Web · 推荐过滤",
   "description": "在 B 站首页直接添加漫游屏蔽，可联动热门与播放页相关推荐，查看实际隐藏数量。",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "permissions": ["storage"],
   "action": {
     "default_popup": "popup.html",

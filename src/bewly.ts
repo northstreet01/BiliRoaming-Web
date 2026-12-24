@@ -1,5 +1,5 @@
 import { labels } from "./pages.ts";
-import { pageZone, zoneFor } from "./zones.ts";
+import { authorLevel, cardZone } from "./fields.ts";
 import { videoId, cardKind } from "./metadata.ts";
 import { duration, playCount, type Card } from "./filter.ts";
 
@@ -8,7 +8,7 @@ const grid =
   ":is(.grid-adaptive,.grid-two-columns,.grid-one-column,.video-card-grid-container)";
 const slot = `${grid} > *`;
 const titleLink =
-  'h3 a:is([href*="/video/"],[href*="/bangumi/play/"],[href*="/read/cv"])';
+  'h3 a:is([href*="/video/"],[href*="/bangumi/play/"],[href*="/read/cv"],[href^="https://live.bilibili.com/"],[href^="//live.bilibili.com/"])';
 const tabs = ".home-tabs-inside";
 export function bewlyHome(root: ShadowRoot | null) {
   if (!root) return;
@@ -35,11 +35,23 @@ export function bewlyHome(root: ShadowRoot | null) {
         el.classList.contains("video-card-spacer")
       )
         continue;
-      if (el.querySelector(`.video-card ${titleLink}`)) mounted.add(el);
+      const link = el.querySelector<HTMLAnchorElement>(
+        `.video-card ${titleLink}`,
+      );
+      if (
+        link &&
+        (!link.href.startsWith("https://live.bilibili.com/") ||
+          liveRoom(link.href))
+      )
+        mounted.add(el);
     }
   }
   return { name, recommended, mounted };
 }
+
+const liveRoom = (href?: string) =>
+  !!href &&
+  /^https:\/\/live\.bilibili\.com\/[1-9]\d{0,15}\/?(?:[?#]|$)/.test(href);
 
 export function readBewly(el: HTMLElement): Card {
   const card = el.querySelector<HTMLElement>(".video-card")!;
@@ -71,13 +83,11 @@ export function readBewly(el: HTMLElement): Card {
   const time =
     text(".video-card-cover-stats__item--duration") ??
     text('[class~="group/cover"] > [pos~="bottom-0"][pos~="right-0"]');
-  // Explicit v2 IDs only. Legacy tid and the mixed priority-2 tags are not zones.
-  const tid = card.dataset.tidV2 ?? el.dataset.tidV2;
-  const zone = tid && /^\d{4}$/.test(tid) ? zoneFor(Number(tid)) : undefined;
   const fields = labels(card);
   const href = card.querySelector<HTMLAnchorElement>(titleLink)?.href;
   return {
     video: videoId(href),
+    live: liveRoom(href),
     kind:
       cardKind(href) ??
       (card.querySelector("[i-mingcute\\:movie-line]") ? "bangumi" : undefined),
@@ -86,23 +96,23 @@ export function readBewly(el: HTMLElement): Card {
       : undefined,
     // Cat priority 1 is args.rname. Priority 2 mixes tags with recommendation
     // text, so only read the distinct legacy BewlyBewly reason badge.
-    ...(zone ??
-      pageZone(
-        card.dataset.rname?.trim() ||
-          card.dataset.categoryName?.trim() ||
-          text('.video-card-meta__chip[data-meta-priority="1"]') ||
-          el.dataset.rname?.trim() ||
-          el.dataset.categoryName?.trim(),
-      )),
+    ...cardZone(
+      card,
+      el,
+      text('.video-card-meta__chip[data-meta-priority="1"]'),
+    ),
     reason:
       fields.reason ||
+      el.dataset.rcmdReason?.trim() ||
       text(
         '[mt-2] > span[bg="$bew-theme-color-20"]:not(.video-card-meta__chip):not([data-meta-priority])',
       ),
-    channel: fields.channel,
-    level: /^[0-6]$/.test(card.dataset.upLevel ?? "")
-      ? Number(card.dataset.upLevel)
-      : undefined,
+    channel:
+      fields.channel ||
+      el.dataset.tname?.trim() ||
+      el.dataset.channelName?.trim() ||
+      undefined,
+    level: authorLevel(card, el, "a.channel-name"),
     title: text(titleLink)?.replace(/\s+/g, " "),
     author: author?.textContent?.trim() || undefined,
     uid,
@@ -150,6 +160,7 @@ export function bewlyChanged(
       if (
         r.attributeName === "class" &&
         node !== el &&
+        !node.closest('a.channel-name,a[href*="//space.bilibili.com/"]') &&
         !node.hasAttribute("data-meta-priority") &&
         !node.matches(
           ".video-card,.channel-name,.cover-stat-view,.video-card-cover-stats__item--duration",

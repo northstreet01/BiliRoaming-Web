@@ -1,5 +1,5 @@
 import { labels } from "./pages.ts";
-import { pageZone } from "./zones.ts";
+import { authorLevel, cardZone } from "./fields.ts";
 import { videoId, cardKind } from "./metadata.ts";
 import { duration, playCount, type Card } from "./filter.ts";
 export const cells =
@@ -65,21 +65,6 @@ export function extract(el: HTMLElement): Card {
   const author = link(
     'a.bili-video-card__info--owner, a[href*="space.bilibili.com/"]',
   );
-  const badge = card
-    .querySelector(
-      '.bili-video-card__info--owner [class*="level-"],.bili-video-card__info--owner [class*="level_"]',
-    )
-    ?.getAttribute("class")
-    ?.match(/(?:^|[-_ ])level[-_]([0-6])(?:\s|$)/i)?.[1];
-  const level =
-    badge ||
-    attr("data-up-level") ||
-    attr("data-author-level") ||
-    field(".bili-video-card__info--level") ||
-    card
-      .querySelector('[class*="info--owner"] [title^="Lv"]')
-      ?.getAttribute("title");
-  const lv = level?.match(/^(?:lv\.?\s*)?([0-6])$/i)?.[1];
   const play =
     attr("data-play-count") ||
     field(
@@ -114,16 +99,16 @@ export function extract(el: HTMLElement): Card {
       author?.hostname === "space.bilibili.com"
         ? author.pathname.match(/^\/([1-9]\d*)(?:\/|$)/)?.[1]
         : undefined,
-    ...pageZone(
-      attr("data-rname") ||
-        attr("data-category-name") ||
-        field(
-          '.bili-video-card__info--category,.bili-video-card__info--zone,a[href*="/v/"][class*="category"]',
-        ),
+    ...cardZone(
+      card,
+      el,
+      field(
+        '.bili-video-card__info--category,.bili-video-card__info--zone,a[href*="/v/"][class*="category"]',
+      ),
     ),
     channel: fields.channel || attr("data-tname") || attr("data-channel-name"),
     reason: fields.reason || attr("data-rcmd-reason"),
-    level: lv == null ? undefined : Number(lv),
+    level: authorLevel(card, el, ".bili-video-card__info--owner"),
     ...playCount(play ?? ""),
     seconds: duration(field(".bili-video-card__stats__duration") ?? ""),
     live:

@@ -1,6 +1,6 @@
 import type { Card } from "./filter.ts";
 import { mid } from "./metadata.ts";
-import { pageZone, zoneFor } from "./zones.ts";
+import { resolveZone } from "./zones.ts";
 import { pageLevels } from "./lookup.ts";
 
 // Listen only for the synchronous reply. A page can spoof events: treat every
@@ -27,6 +27,8 @@ export function parseRows(rows: unknown) {
   const byId = new Map<string, Card | undefined>();
   if (!Array.isArray(rows) || rows.length > 200) return byId;
 
+  const first = new Map<string, Card | undefined>();
+  const initial: { ids: string[]; card: Card }[] = [];
   for (const r of rows) {
     const uid = mid(r?.uid);
     if (!uid) continue;
@@ -40,18 +42,41 @@ export function parseRows(rows: unknown) {
       typeof r.name === "string" && r.name.length <= 40 ? r.name.trim() : "";
     const c: Card = {
       uid,
-      ...(zoneFor(r.tid_v2) ?? pageZone(name || undefined)),
+      ...resolveZone(r.tid_v2, name),
     };
     if (validCount(r.views)) c.views = r.views;
     if (validCount(r.level) && r.level <= 6) c.level = r.level;
     if (validCount(r.seconds) && r.seconds > 0) c.seconds = r.seconds;
-    for (const id of [bv, aid && `av${aid}`]) {
-      if (!id) continue;
-      if (byId.has(id)) byId.set(id, undefined);
-      else byId.set(id, c);
-    }
+    const ids = [bv, aid && `av${aid}`].filter((id): id is string => !!id);
+    const target = r.head === true ? first : byId;
+    if (target === first) initial.push({ ids, card: c });
+    for (const id of ids) target.set(id, target.has(id) ? undefined : c);
   }
-
+  // A later batch takes priority. Reject ambiguous first-screen rows and
+  // never join records if either video alias points to a different record.
+  for (const { ids, card } of initial) {
+    if (!ids.length) continue;
+    if (ids.some((id) => first.get(id) !== card)) {
+      // Invalidate a retained first-screen record if it became ambiguous.
+      for (const id of ids) if (!byId.has(id)) byId.set(id, undefined);
+      continue;
+    }
+    if (ids.every((id) => !byId.has(id))) {
+      for (const id of ids) byId.set(id, card);
+      continue;
+    }
+    const current = byId.get(ids[0]);
+    if (
+      !current ||
+      current.uid !== card.uid ||
+      ids.some((id) => byId.get(id) !== current)
+    )
+      continue;
+    current.level ??= card.level;
+    current.category ??= card.category;
+    if (current.category === card.category)
+      current.subcategory ??= card.subcategory;
+  }
   return byId;
 }
 const ordinary = (c: Card) => !c.live && !c.ad && !c.kind;

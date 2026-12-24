@@ -11,7 +11,13 @@ import { exportRules, importRules, ruleCount } from "./backup.ts";
 import { load, save, edit } from "./storage.ts";
 import { zoneGroups } from "./zones.ts";
 import { refillLabels } from "./refill.ts";
-import { emptyReport, status, viewSummary, zoneSummary } from "./report.ts";
+import {
+  emptyReport,
+  status,
+  viewSummary,
+  zoneSummary,
+  levelSummary,
+} from "./report.ts";
 const popup = location.pathname === "/popup.html";
 const s = ref({ ...defaults }),
   loaded = ref(false),
@@ -326,6 +332,9 @@ function options() {
         </div>
         <p class="play-summary" v-if="zoneSummary(report)">
           {{ zoneSummary(report) }}
+        </p>
+        <p class="play-summary" v-if="levelSummary(report)">
+          {{ levelSummary(report) }}
         </p>
         <div class="result" v-if="report.lookup">
           <span>{{ report.lookup }}</span>
