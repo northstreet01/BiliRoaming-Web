@@ -44,6 +44,7 @@ const help = computed(
     ({
       offline: "请打开 B 站首页。若已打开，重新加载扩展后刷新网页。",
       away: "请回到 www.bilibili.com 首页查看过滤结果。",
+      otherTab: "切换到个性推荐后自动恢复过滤。",
       empty: "等待推荐加载。若卡片已出现，请刷新首页检查页面适配。",
       loading: "正在连接当前标签页…",
       error: "请刷新首页，检查本机设置。",
@@ -180,21 +181,22 @@ function options() {
     <div v-if="error" class="error" role="alert">{{ error }}</div>
     <template v-if="popup">
       <section class="summary">
-        <div class="eyebrow">当前标签页</div>
+        <div class="eyebrow">
+          当前标签页<span v-if="report.environment">
+            · {{ report.environment }}</span
+          >
+        </div>
         <h2>{{ status(report) }}</h2>
         <p v-if="help">{{ help }}</p>
         <div class="stats" v-else>
           <div>
-            <b>{{ report.scanned }}</b
-            >已扫描
+            <b>{{ report.scanned }}</b>已扫描
           </div>
           <div>
-            <b>{{ report.matched }}</b
-            >规则命中
+            <b>{{ report.matched }}</b>规则命中
           </div>
           <div>
-            <b>{{ report.hidden }}</b
-            >实际隐藏
+            <b>{{ report.hidden }}</b>实际隐藏
           </div>
         </div>
       </section>
@@ -218,11 +220,10 @@ function options() {
         </div>
         <div
           class="meter"
-          v-for="name in ['播放量', '分区', '等级']"
+          v-for="name in ['播放量', '时长', '分区', '等级']"
           :key="name"
         >
-          <span>{{ name }}</span
-          ><i
+          <span>{{ name }}</span><i
             ><em
               :style="{
                 width:
@@ -264,6 +265,10 @@ function options() {
             ? "官方原版不会处理卡片。切换到原版增强即可使用过滤。"
             : "净化推荐流已关闭，屏蔽规则暂不生效。去除推广独立开关不受影响。"
         }}
+      </p>
+      <p v-if="s.mode !== 'original'">
+        自动适配 BewlyBewly / BewlyCat
+        的个性推荐。美化首页保留原布局，过滤统计和临时显示在扩展弹窗中。
       </p>
       <p v-if="legacy" class="hint">
         已保留旧版数据。最高播放量、放行名单、手填资料与严格模式不再参与过滤。
@@ -396,8 +401,7 @@ function options() {
           </p>
           <ul v-if="items.length">
             <li v-for="v in items" :key="v">
-              <span>{{ v }}</span
-              ><button @click="modify(v)">编辑</button
+              <span>{{ v }}</span><button @click="modify(v)">编辑</button
               ><button @click="remove(v)">删除</button>
             </li>
           </ul>

@@ -78,6 +78,18 @@ function open(button: HTMLElement, c: Card) {
     };
     menu.append(opt);
   }
+  menu.removeAttribute("style");
+  if (button.getRootNode() instanceof ShadowRoot) {
+    const theme = getComputedStyle(button);
+    for (const key of [
+      "--bew-bg",
+      "--bew-text-1",
+      "--bew-text-2",
+      "--bew-fill-2",
+      "--bew-theme-color",
+    ])
+      menu.style.setProperty(key, theme.getPropertyValue(key));
+  }
   document.body.append(menu);
   const r = button.getBoundingClientRect();
   menu.style.left = `${Math.max(8, Math.min(innerWidth - menu.offsetWidth - 12, r.left))}px`;
@@ -113,7 +125,9 @@ window.addEventListener(
 window.addEventListener("resize", dismiss);
 export function attach(el: HTMLElement, read: () => Card | undefined) {
   const target =
-    el.querySelector<HTMLElement>(".bili-video-card,.bili-live-card") ?? el;
+    el.querySelector<HTMLElement>(
+      ".bili-video-card,.bili-live-card,.video-card",
+    ) ?? el;
   const btn = tag("button", "•••", "brw-more");
   btn.type = "button";
   btn.title = "漫游屏蔽";

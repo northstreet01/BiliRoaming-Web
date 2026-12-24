@@ -1,10 +1,18 @@
 import { groups, type Settings, type Card } from "./filter.ts";
 export function emptyReport(
   state:
-    "loading" | "away" | "original" | "empty" | "error" | "ready" | "offline",
+    | "otherTab"
+    | "loading"
+    | "away"
+    | "original"
+    | "empty"
+    | "error"
+    | "ready"
+    | "offline",
 ) {
   return {
     state,
+    environment: "",
     scanned: 0,
     matched: 0,
     hidden: 0,
@@ -55,6 +63,8 @@ export function status(r: Report) {
       return "正在识别首页";
     case "error":
       return "读取配置或处理页面失败";
+    case "otherTab":
+      return "当前不是个性推荐";
     case "empty":
       return "未识别到推荐卡片";
   }

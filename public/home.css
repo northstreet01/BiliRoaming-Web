@@ -220,3 +220,16 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.brw-menu {
+  background: var(--bew-bg, #fff);
+  color: var(--bew-text-1, #29324b);
+  border-color: var(--bew-fill-2, #ebedf3);
+}
+.brw-menu small,
+.brw-menu button span {
+  color: var(--bew-text-2, #757b91);
+}
+.brw-menu button:is(:hover, :focus-visible) {
+  background: var(--bew-fill-2, #fff0f5);
+  color: var(--bew-theme-color, #cf3966);
+}

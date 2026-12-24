@@ -1,7 +1,8 @@
 import { compile, defaults, type Card } from "./filter.ts";
+import { bewlyHome, bewlyChanged, readBewly, styleBewly } from "./bewly.ts";
 import { load } from "./storage.ts";
 import { cells, discover, extract, outer } from "./cards.ts";
-import { attach, detach, tag, cleanup, invalidate } from "./menu.ts";
+import { attach, detach, tag, cleanup, dismiss, invalidate } from "./menu.ts";
 import { coverage, emptyReport, status } from "./report.ts";
 let settings = { ...defaults },
   decide = compile(settings),
@@ -52,7 +53,22 @@ function clearCard(el: HTMLElement) {
   buttons.delete(el);
   cards.delete(el);
 }
+let shadow: ShadowRoot | null = null;
+let retry = 0;
+function setShadow(next: ShadowRoot | null) {
+  if (shadow === next) return;
+  revealed = false;
+  if (shadow) {
+    styleBewly(shadow, false);
+    shadow.removeEventListener("scroll", dismiss, true);
+  }
+  shadow = next;
+  shadow?.addEventListener("scroll", dismiss, true);
+}
 function reset() {
+  shadowObserver.disconnect();
+  clearTimeout(retry);
+  setShadow(null);
   for (const el of cards.keys()) clearCard(el);
   for (const el of grids) clearGrid(el);
   bar.remove();
@@ -66,12 +82,21 @@ function setText(el: HTMLElement, value: string) {
 }
 function render() {
   if (!home() || settings.mode === "original") return;
-  const mounted = discover(),
+  const host = document.getElementById("bewly");
+  setShadow(host?.shadowRoot ?? null);
+  clearTimeout(retry);
+  // attachShadow itself does not emit a light DOM mutation.
+  if (host && !shadow) retry = window.setTimeout(schedule, 1000);
+  const bewly = bewlyHome(shadow);
+  if (shadow) styleBewly(shadow, !!bewly?.recommended);
+  if (bewly) bar.remove();
+  if (bewly && !bewly.recommended) revealed = false;
+  const mounted = bewly?.mounted ?? discover(),
     roots = new Set<HTMLElement>();
   for (const el of cards.keys()) if (!mounted.has(el)) clearCard(el);
   for (const el of mounted) {
     if (!cards.has(el) || dirty.has(el)) {
-      const c = extract(el);
+      const c = bewly ? readBewly(el) : extract(el);
       // Skip skeletons, blank floor slots and recycled placeholders.
       if (!c.title && !c.author && !c.ad && !c.live) {
         if (cards.has(el)) clearCard(el);
@@ -90,7 +115,7 @@ function render() {
     if (el.parentElement) roots.add(el.parentElement);
   }
   dirty.clear();
-  const custom = settings.mode === "custom";
+  const custom = !bewly && settings.mode === "custom";
   for (const el of grids) if (!custom || !roots.has(el)) clearGrid(el);
   if (custom)
     for (const root of roots) {
@@ -106,11 +131,13 @@ function render() {
       root.style.setProperty("--brw-cols", String(settings.columns));
     }
   if (!cards.size) {
-    report = emptyReport("empty");
+    report = emptyReport(bewly && !bewly.recommended ? "otherTab" : "empty");
+    report.environment = bewly?.name ?? "";
     bar.remove();
     return;
   }
   const result = emptyReport("ready");
+  result.environment = bewly?.name ?? "B 站原生";
   result.scanned = cards.size;
   result.revealed = revealed;
   const matched: HTMLElement[] = [];
@@ -147,6 +174,7 @@ function render() {
     ).length;
   coverage(result, settings, [...cards.values()]);
   report = result;
+  if (bewly) return;
   const root = roots.values().next().value!;
   if (bar.nextElementSibling !== root) root.before(bar);
   nav.hidden = !custom;
@@ -181,6 +209,7 @@ function render() {
 }
 function run() {
   observer.disconnect();
+  shadowObserver.disconnect();
   try {
     render();
   } catch {
@@ -197,6 +226,9 @@ function schedule() {
       run();
     });
 }
+const shadowObserver = new MutationObserver((records) => {
+  if (bewlyChanged(records, dirty)) schedule();
+});
 const observer = new MutationObserver((records) => {
   let update = false;
   for (const r of records) {
@@ -209,12 +241,15 @@ const observer = new MutationObserver((records) => {
       dirty.add(el);
       update = true;
     } else if (
+      node.id === "bewly" ||
       cards.has(node as HTMLElement) ||
       (r.attributeName === "class" && node.querySelector(cells)) ||
       [...r.addedNodes, ...r.removedNodes].some(
         (n) =>
           n instanceof Element &&
-          (n === bar || n.matches(cells) || n.querySelector(cells)),
+          (n === bar ||
+            n.matches(cells + ",#bewly") ||
+            n.querySelector(cells + ",#bewly")),
       )
     )
       update = true;
@@ -222,7 +257,21 @@ const observer = new MutationObserver((records) => {
   if (update) schedule();
 });
 function watch() {
-  if (home() && settings.mode !== "original")
+  if (home() && settings.mode !== "original") {
+    if (shadow)
+      shadowObserver.observe(shadow, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: [
+          "class",
+          "href",
+          "data-active",
+          "hidden",
+          "aria-hidden",
+        ],
+      });
     observer.observe(document.body, {
       childList: true,
       subtree: true,
@@ -240,6 +289,7 @@ function watch() {
         "data-play-count",
       ],
     });
+  }
 }
 function navigate() {
   observer.disconnect();
@@ -276,8 +326,13 @@ async function refresh() {
 }
 chrome.runtime.onMessage.addListener((m, _, respond) => {
   if (m?.type !== "brw-status" && m?.type !== "brw-reveal") return;
-  if (report.state === "ready") {
-    if (m.type === "brw-reveal") revealed = !revealed;
+  if (
+    report.state === "ready" ||
+    report.state === "empty" ||
+    report.state === "otherTab"
+  ) {
+    if (m.type === "brw-reveal" && report.state === "ready")
+      revealed = !revealed;
     run();
   }
   respond(report);

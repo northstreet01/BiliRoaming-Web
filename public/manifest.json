@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "BiliRoaming Web · 推荐过滤",
   "description": "在 B 站首页直接添加漫游屏蔽，查看规则命中和实际隐藏数量。",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "permissions": ["storage"],
   "action": {
     "default_popup": "popup.html",

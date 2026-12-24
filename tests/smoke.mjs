@@ -173,6 +173,96 @@ try {
   await counts(6, 3);
   await number("最低播放量", "50000");
   await counts(6, 6);
+  // A late Bewly host may initially be just a top bar; a full home must replace, not duplicate, native scanning.
+  await page.evaluate(() => {
+    const host = document.createElement("div");
+    host.id = "bewly";
+    document.body.append(host);
+  });
+  await page.waitForTimeout(100);
+  await page.locator("#bewly").evaluate((host) => {
+    const root = host.attachShadow({ mode: "open" });
+    root.innerHTML =
+      '<div id="bewly-wrapper"><aside><div class="video-card"><h3><a href="/video/BVother">旁栏</a></h3></div></aside></div>';
+  });
+  await counts(6, 6);
+  const grid =
+    '<div class="home-tabs-inside"><button class="tab-activated">个性推荐</button></div><div class="grid-adaptive"><div id="slot"><div class="video-card"><div class="group/cover"><div pos="absolute bottom-0 right-0">12:34</div></div><div class="group/desc"><h3><a href="/video/BV123">测试视频</a></h3><a class="channel-name" href="https://space.bilibili.com/776">测试作者</a><span id="stat">4.9 万次</span></div></div></div></div>';
+  await page
+    .locator("#bewly-wrapper")
+    .evaluate(
+      (x, h) => x.insertAdjacentHTML("beforeend", "<main>" + h + "</main>"),
+      grid,
+    );
+  const slot = page.locator("#slot");
+  await page.locator("#slot.brw-filtered").waitFor({ state: "attached" });
+  assert.equal(await slot.isVisible(), false);
+  assert.equal(await page.locator(".brw-more").count(), 1);
+  assert.equal(await page.locator(".brw-bar,.brw-grid").count(), 0);
+  await popup.getByText(/当前标签页.*BewlyBewly/).waitFor();
+  await popup.getByText("临时显示", { exact: true }).click();
+  await slot.waitFor();
+  await popup.getByText("恢复过滤", { exact: true }).click();
+  await slot.waitFor({ state: "hidden" });
+  await page.locator("#stat").evaluate((n) => (n.textContent = "1.7 千万次"));
+  await slot.waitFor();
+  await slot.hover();
+  await slot.locator(".brw-more").click();
+  await menu.getByText("776", { exact: true }).waitFor();
+  await slot
+    .locator(".channel-name")
+    .evaluate((n) => (n.href = "https://space.bilibili.com/777"));
+  await menu.waitFor({ state: "detached" });
+  await page.locator("#bewly-wrapper main").evaluate((el, h) => {
+    el.innerHTML = h;
+    el.querySelector(".grid-adaptive").classList.add(
+      "video-card-grid-container",
+    );
+    el.querySelector("#stat").replaceWith(document.createTextNode(""));
+    el.querySelector(".video-card").insertAdjacentHTML(
+      "afterbegin",
+      '<span class="cover-stat-danmaku">10</span><span class="video-card-cover-stats__item--duration">01:05</span>',
+    );
+  }, grid);
+  await popup.getByText(/当前标签页.*BewlyCat/).waitFor();
+  await slot.waitFor(); // no view count, do not filter by danmaku
+  await slot
+    .locator(".video-card")
+    .evaluate((n) =>
+      n.insertAdjacentHTML(
+        "beforeend",
+        '<span class="cover-stat-view">1.1 万</span>',
+      ),
+    );
+  await slot.waitFor({ state: "hidden" });
+  await page
+    .locator(".tab-activated")
+    .evaluate((n) => (n.textContent = "正在关注"));
+  await slot.waitFor();
+  await popup.getByText("当前不是个性推荐").waitFor();
+  await page
+    .locator(".tab-activated")
+    .evaluate((n) => (n.textContent = "个性推荐"));
+  await slot.waitFor({ state: "hidden" });
+  await settings.getByText("自定义网格", { exact: true }).click();
+  await slot.waitFor({ state: "hidden" });
+  assert.equal(await page.locator(".brw-grid,.brw-bar").count(), 0);
+  await settings.getByText("官方原版", { exact: true }).click();
+  await slot.waitFor();
+  assert.equal(await page.locator(".brw-more,.brw-filtered").count(), 0);
+  assert.equal(
+    await page
+      .locator("#bewly")
+      .evaluate((h) => h.shadowRoot.adoptedStyleSheets.length),
+    0,
+  );
+  await settings.getByText("原版增强", { exact: true }).click();
+  await slot.waitFor({ state: "hidden" });
+  await page.locator("#bewly").evaluate((h) => h.remove());
+  await counts(6, 6);
+  console.log(
+    "PASS Bewly adapters: delayed shadow, menu, reuse, tab scope, mode cleanup, native fallback",
+  );
   await page.evaluate(() => history.pushState(null, "", "/video/av42"));
   await page.locator(".brw-bar").waitFor({ state: "detached" });
   await visible(5, true);

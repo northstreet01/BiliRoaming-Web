@@ -1,0 +1,134 @@
+import { duration, views, type Card } from "./filter.ts";
+
+// The two extensions share a host ID. A top bar alone is not a replacement homepage.
+const grid =
+  ":is(.grid-adaptive,.grid-two-columns,.grid-one-column,.video-card-grid-container)";
+const slot = `${grid} > *`;
+const tabs = ".home-tabs-inside";
+export function bewlyHome(root: ShadowRoot | null) {
+  if (!root) return;
+  const section =
+    root.querySelector("#bewly-wrapper .home-page main") ??
+    root.querySelector(`#bewly-wrapper ${tabs}`)?.closest("main") ??
+    root.querySelector(`#bewly-wrapper main main ${grid}`)?.closest("main");
+  if (!section) return;
+  const active = section
+    .querySelector(`${tabs} :is(.tab-activated,[data-active="true"])`)
+    ?.textContent?.trim();
+  const recommended =
+    !active || /^(个性推荐|為你推薦|估你心水|For you)$/i.test(active);
+  const name =
+    root.host.classList.contains("bewly-viewport-host") ||
+    section.querySelector(".video-card-grid-container,.home-tab-button")
+      ? "BewlyCat"
+      : "BewlyBewly";
+  const mounted = new Set<HTMLElement>();
+  if (recommended) {
+    for (const el of section.querySelectorAll<HTMLElement>(slot)) {
+      if (
+        el.closest('[hidden],[aria-hidden="true"],aside,dialog') ||
+        el.classList.contains("video-card-spacer")
+      )
+        continue;
+      if (el.querySelector('.video-card h3 a[href*="/video/"]'))
+        mounted.add(el);
+    }
+  }
+  return { name, recommended, mounted };
+}
+
+export function readBewly(el: HTMLElement): Card {
+  const card = el.querySelector<HTMLElement>(".video-card")!;
+  const author = card.querySelector<HTMLAnchorElement>("a.channel-name");
+  const space = author?.href
+    ? author
+    : card.querySelector<HTMLAnchorElement>('a[href*="//space.bilibili.com/"]');
+  const uid = space?.href.match(
+    /^https?:\/\/space\.bilibili\.com\/([1-9]\d*)(?:[/?#]|$)/,
+  )?.[1];
+  const text = (selector: string) =>
+    card.querySelector(selector)?.textContent?.trim() || undefined;
+  // Do not interpret the danmaku, like count, date or recommendation badges as views.
+  let count = text(".cover-stat-view");
+  if (!count) {
+    for (const n of card.querySelectorAll('[class~="group/desc"] span')) {
+      if (
+        n.childElementCount ||
+        n.closest(".channel-name,h3,.video-card-meta__chip")
+      )
+        continue;
+      const raw = n.textContent?.trim() ?? "";
+      if (/次(?:播放)?$/.test(raw)) {
+        count = raw.replace(/次(?:播放)?$/, "");
+        break;
+      }
+    }
+  }
+  const time =
+    text(".video-card-cover-stats__item--duration") ??
+    text('[class~="group/cover"] > [pos~="bottom-0"][pos~="right-0"]');
+  return {
+    title: text('h3 a[href*="/video/"]'),
+    author: author?.textContent?.trim() || undefined,
+    uid,
+    views: views(count ?? ""),
+    seconds: duration(time ?? ""),
+  };
+}
+
+// Document styles and MutationObservers do not cross the shadow boundary.
+// Only add our own sheet, without replacing Bewly's dynamically updated sheets.
+const sheet = new CSSStyleSheet();
+sheet.replaceSync(`
+  .brw-filtered {display:none!important}
+  .video-card.brw-host {position:relative}
+  .brw-host > .brw-more {position:absolute;top:8px;left:8px;z-index:20;opacity:0;pointer-events:none;
+    background:#171a30bc;color:white;border:1px solid #ffffff40;border-radius:8px;
+    font:600 13px/26px system-ui,sans-serif;padding:0 8px;cursor:pointer;transition:opacity .15s}
+  .brw-host:hover > .brw-more,.brw-more:is(:focus-visible,.brw-hit) {opacity:1;pointer-events:auto}
+  .brw-host > .brw-more:is(:hover,:focus-visible,.brw-hit){background:var(--bew-theme-color,#dc426e)}
+  .brw-more:not(.brw-hit):is(:hover,:focus-visible)::after {content:' 漫游屏蔽'}
+`);
+export function styleBewly(root: ShadowRoot, active: boolean) {
+  const sheets = root.adoptedStyleSheets;
+  const i = sheets.indexOf(sheet);
+  if (active && i < 0) sheets.push(sheet);
+  if (!active && i >= 0) sheets.splice(i, 1);
+}
+
+export function bewlyChanged(
+  records: MutationRecord[],
+  dirty: Set<HTMLElement>,
+) {
+  let update = false;
+  for (const r of records) {
+    const node =
+      r.target instanceof Element ? r.target : r.target.parentElement;
+    if (!node || node.closest(".brw-more")) continue;
+    const el = node.closest<HTMLElement>(slot);
+    if (el) {
+      if (
+        r.attributeName === "class" &&
+        node !== el &&
+        !node.matches(
+          ".video-card,.channel-name,.cover-stat-view,.video-card-cover-stats__item--duration",
+        )
+      )
+        continue;
+      dirty.add(el);
+      update = true;
+    } else if (
+      node.closest(tabs) ||
+      (r.attributeName && node.querySelector(grid)) ||
+      node.matches(grid) ||
+      [...r.addedNodes, ...r.removedNodes].some(
+        (n) =>
+          n instanceof Element &&
+          (n.matches(`${tabs},${grid},.home-page`) ||
+            n.querySelector(`${tabs},${grid},.home-page`)),
+      )
+    )
+      update = true;
+  }
+  return update;
+}

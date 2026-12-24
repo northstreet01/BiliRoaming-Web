@@ -45,11 +45,17 @@ export const lines = (s: string) => [
 export function views(text: string) {
   const match = text
     .trim()
-    .match(/^(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s*([万亿]?)(?:次?播放)?$/);
+    .match(/^(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s*(千万|[万亿]?)(?:次?播放)?$/);
   if (!match || (match[2] && !match[3])) return;
   const n = Math.round(
     Number(match[1].replaceAll(",", "") + (match[2] ?? "")) *
-      (match[3] === "亿" ? 1e8 : match[3] === "万" ? 1e4 : 1),
+      (match[3] === "亿"
+        ? 1e8
+        : match[3] === "千万"
+          ? 1e7
+          : match[3] === "万"
+            ? 1e4
+            : 1),
   );
   return Number.isSafeInteger(n) ? n : undefined;
 }
