@@ -1,7 +1,8 @@
 import type { RefillState } from "./refill.ts";
-import { groups, type Settings, type Card } from "./filter.ts";
+import { groups, isEntry, type Settings, type Card } from "./filter.ts";
 export function emptyReport(
   state:
+    | "disabled"
     | "otherTab"
     | "loading"
     | "away"
@@ -28,6 +29,8 @@ export function emptyReport(
 }
 export type Report = ReturnType<typeof emptyReport>;
 export function coverage(report: Report, s: Settings, cards: Card[]) {
+  const content = cards.filter((c) => !isEntry(c));
+  const videos = content.filter((c) => !c.ad && !c.live && !c.kind);
   const fields: [keyof Card, string, boolean][] = [
     ["views", "播放量", !!s.minViews],
     ["seconds", "时长", !!(s.minSeconds || s.maxSeconds)],
@@ -49,8 +52,8 @@ export function coverage(report: Report, s: Settings, cards: Card[]) {
       "subcategory",
       "channel",
     ].includes(field)
-      ? cards.filter((c) => !c.ad && !c.live && !c.kind)
-      : cards;
+      ? videos
+      : content;
     const count = eligible.filter((c) => c[field] != null).length;
     report.totals[label] = eligible.length;
     report.fields[label] = count;
@@ -62,12 +65,14 @@ export function status(r: Report) {
   switch (r.state) {
     case "offline":
       return "未连接到当前标签页";
+    case "disabled":
+      return "当前页面未开启联动";
     case "away":
-      return "当前不是 B 站首页";
+      return "不在支持的页面";
     case "original":
       return "官方原版 · 不过滤";
     case "loading":
-      return "正在识别首页";
+      return "正在识别推荐列表";
     case "error":
       return "读取配置或处理页面失败";
     case "otherTab":

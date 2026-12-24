@@ -1,4 +1,4 @@
-import type { Card } from "./filter.ts";
+import { isEntry, type Card } from "./filter.ts";
 
 export type RefillState = "idle" | "loading" | "limit" | "stalled";
 export const refillLabels = {
@@ -31,6 +31,7 @@ function needsMore(
       el.parentElement !== grid ||
       c.ad ||
       c.live ||
+      isEntry(c) ||
       el.classList.contains("brw-filtered")
     )
       continue;
@@ -108,7 +109,9 @@ export function createRefill(schedule: () => void) {
     environment: string,
   ): RefillState {
     if (!active || !cards.size) return reset();
-    const last = [...cards.keys()].at(-1)!;
+    let last: HTMLElement | undefined;
+    for (const [el, card] of cards) if (!isEntry(card)) last = el;
+    if (!last) return reset();
     const grid = last.parentElement;
     if (!grid) return reset();
     const viewport = grid.closest<HTMLElement>(

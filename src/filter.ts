@@ -3,6 +3,11 @@ export const defaults = {
   columns: 5,
   enabled: true,
   ads: true,
+  popular: false,
+  related: false,
+  banner: false,
+  gameEntry: false,
+  activity: false,
   live: false,
   vertical: false,
   article: false,
@@ -38,8 +43,11 @@ export type Card = {
   ad?: boolean;
   live?: boolean;
   vertical?: boolean;
-  kind?: "article" | "bangumi";
+  kind?: "article" | "bangumi" | "banner" | "gameEntry" | "activity";
 };
+export function isEntry(c: Card) {
+  return c.kind === "banner" || c.kind === "gameEntry" || c.kind === "activity";
+}
 export const lines = (s: string) => [
   ...new Set(
     s
@@ -139,6 +147,9 @@ export function compile(s: Settings) {
     if (s.mode === "original") return "";
     if (s.ads && c.ad) return "推广";
     if (!s.enabled) return "";
+    if (c.kind === "banner") return s.banner ? "首页轮播" : "";
+    if (c.kind === "gameEntry" && s.gameEntry) return "游戏入口";
+    if (c.kind === "activity" && s.activity) return "活动入口";
     if (c.live && s.live) return "直播";
     if (c.kind === "article" && s.article) return "专栏";
     if (c.kind === "bangumi" && s.bangumi) return "番剧影视";

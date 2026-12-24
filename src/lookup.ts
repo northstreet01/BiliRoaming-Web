@@ -34,10 +34,13 @@ export function createLookup(schedule: () => void) {
     if (c.live || c.ad || c.kind || !c.video) return c;
     const info = videos.get(c.video);
     if (info?.uid && c.uid && c.uid !== info.uid) return c;
-    const n = c.uid ? levels.get(c.uid) : info?.level;
+    const uid = c.uid ?? info?.uid;
+    const n = uid ? levels.get(uid) : undefined;
     if (!info && n == null) return c;
     return {
       ...c,
+      uid,
+      seconds: c.seconds ?? info?.seconds,
       vertical: c.vertical ?? info?.vertical,
       category: c.category ?? info?.category,
       subcategory:
@@ -77,7 +80,12 @@ export function createLookup(schedule: () => void) {
     }
     schedule();
   }
-  function update(cards: Map<HTMLElement, Card>, s: Settings, menu?: string) {
+  function update(
+    cards: Map<HTMLElement, Card>,
+    s: Settings,
+    menu?: string,
+    list = false,
+  ) {
     clearTimeout(timer);
     if (!s.lookup || !s.enabled || s.mode === "original") {
       reset();
@@ -103,7 +111,9 @@ export function createLookup(schedule: () => void) {
     const zones = !!s.zones.trim();
     const queue = new Set<string>();
     if (menu && !videos.has(menu)) queue.add(menu);
-    if (zones || s.minLevel || s.vertical)
+    const uidRule = list && !!s.block.trim();
+    const timeRule = list && !!(s.minSeconds || s.maxSeconds);
+    if (zones || s.minLevel || s.vertical || uidRule || timeRule)
       for (const [el, c] of cards) {
         if (
           !c.video ||
@@ -117,7 +127,10 @@ export function createLookup(schedule: () => void) {
           zones &&
           (!c.category || (!c.subcategory && needsChild.has(c.category)));
         const detail =
-          (needZone || (s.vertical && c.vertical == null)) &&
+          (needZone ||
+            (uidRule && !c.uid) ||
+            (timeRule && c.seconds == null) ||
+            (s.vertical && c.vertical == null)) &&
           !videos.has(c.video);
         const needLevel =
           s.minLevel && c.level == null && (!c.uid || !levels.has(c.uid));

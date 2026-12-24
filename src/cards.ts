@@ -1,8 +1,9 @@
+import { labels } from "./pages.ts";
 import { pageZone } from "./zones.ts";
 import { videoId, cardKind } from "./metadata.ts";
 import { duration, views, type Card } from "./filter.ts";
 export const cells =
-  ".feed-card,.bili-feed-card,.bili-video-card,.bili-live-card,.floor-single-card";
+  ".feed-card,.bili-feed-card,.bili-video-card,.bili-live-card,.floor-single-card,.recommended-swipe";
 const area =
   ".recommended-container_floor-aside,.recommended-container,.bili-feed4-layout,.recommend-container,.feed2,.container";
 export function outer(node: Element) {
@@ -12,9 +13,19 @@ export function outer(node: Element) {
     node.closest<HTMLElement>(cells)
   );
 }
-export function discover() {
+export function discover(banner: boolean) {
   const result = new Set<HTMLElement>();
   for (const card of document.querySelectorAll<HTMLElement>(cells)) {
+    if (card.matches(".recommended-swipe")) {
+      if (
+        banner &&
+        card.closest(
+          ".recommended-container_floor-aside,.recommended-container,.bili-feed4-layout,.feed2",
+        )
+      )
+        result.add(card);
+      continue;
+    }
     if (card.closest(".recommended-swipe,.recommended-swipe-shim")) continue;
     const el = outer(card)!;
     if (
@@ -26,6 +37,7 @@ export function discover() {
   return result;
 }
 export function extract(el: HTMLElement): Card {
+  if (el.matches(".recommended-swipe")) return { kind: "banner" };
   const card =
     el.querySelector<HTMLElement>(".bili-video-card,.bili-live-card") ?? el;
   function attr(name: string) {
@@ -74,9 +86,26 @@ export function extract(el: HTMLElement): Card {
       ".bili-video-card__stats--item:first-child .bili-video-card__stats--text, .bili-video-card__stats--text",
     );
   const href = link(".bili-video-card__info--tit a[href]")?.href;
+  const floor =
+    el.matches(".floor-single-card") ||
+    !!el.querySelector(".floor-single-card");
+  const entry = floor
+    ? link(".floor-card .cover-container a[href],.floor-card .title a[href]")
+    : undefined;
+  const kind =
+    entry &&
+    ["game.bilibili.com", "www.biligame.com", "game.biligame.com"].includes(
+      entry.hostname,
+    )
+      ? "gameEntry"
+      : entry?.hostname === "www.bilibili.com" &&
+          /^\/(?:blackboard|festival|activity)\//.test(entry.pathname)
+        ? "activity"
+        : cardKind(href);
+  const fields = labels(card);
   return {
     video: videoId(href),
-    kind: cardKind(href),
+    kind,
     title:
       field(".bili-video-card__info--tit a") ||
       field(".bili-video-card__info--tit"),
@@ -92,10 +121,8 @@ export function extract(el: HTMLElement): Card {
           '.bili-video-card__info--category,.bili-video-card__info--zone,a[href*="/v/"][class*="category"]',
         ),
     ),
-    channel: attr("data-tname") || field(".bili-video-card__info--channel"),
-    reason: field(
-      ".bili-video-card__info--icon-text, .bili-video-card__info--reason",
-    ),
+    channel: fields.channel || attr("data-tname") || attr("data-channel-name"),
+    reason: fields.reason || attr("data-rcmd-reason"),
     level: lv == null ? undefined : Number(lv),
     views: views(play ?? ""),
     seconds: duration(field(".bili-video-card__stats__duration") ?? ""),

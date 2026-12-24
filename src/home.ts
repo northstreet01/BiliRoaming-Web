@@ -1,3 +1,4 @@
+import { lists, pageType, readList } from "./pages.ts";
 import { createLookup } from "./lookup.ts";
 import { createRefill, refillLabels } from "./refill.ts";
 import { compile, defaults, type Card } from "./filter.ts";
@@ -101,13 +102,18 @@ function reset() {
   dirty.clear();
   revealed = false;
 }
-const home = () => ["/", "/index.html"].includes(location.pathname);
+function scope() {
+  const type = pageType(location.pathname);
+  return type && (type === "home" || settings[type]) ? type : undefined;
+}
 function setText(el: HTMLElement, value: string) {
   if (el.textContent !== value) el.textContent = value;
 }
 function render() {
-  if (!home() || settings.mode === "original") return;
-  const host = document.getElementById("bewly");
+  const type = scope();
+  if (!type || settings.mode === "original") return;
+  const list = type !== "home";
+  const host = list ? null : document.getElementById("bewly");
   setShadow(host?.shadowRoot ?? null);
   clearTimeout(retry);
   // attachShadow itself does not emit a light DOM mutation.
@@ -116,14 +122,16 @@ function render() {
   if (shadow) styleBewly(shadow, !!bewly?.recommended);
   if (bewly) bar.remove();
   if (bewly && !bewly.recommended) revealed = false;
-  const mounted = bewly?.mounted ?? discover(),
+  const mounted = list
+      ? new Set(document.querySelectorAll<HTMLElement>(lists[type].selector))
+      : (bewly?.mounted ?? discover(settings.banner && settings.enabled)),
     roots = new Set<HTMLElement>();
   for (const el of cards.keys()) if (!mounted.has(el)) clearCard(el);
   for (const el of mounted) {
     if (!cards.has(el) || dirty.has(el)) {
-      const c = bewly ? readBewly(el) : extract(el);
+      const c = list ? readList(el, type) : bewly ? readBewly(el) : extract(el);
       // Skip skeletons, blank floor slots and recycled placeholders.
-      if (!c.title && !c.author && !c.ad && !c.live) {
+      if (!c.title && !c.author && !c.ad && !c.live && !c.kind) {
         if (cards.has(el)) clearCard(el);
         continue;
       }
@@ -148,7 +156,7 @@ function render() {
     if (el.parentElement) roots.add(el.parentElement);
   }
   dirty.clear();
-  const custom = !bewly && settings.mode === "custom";
+  const custom = !list && !bewly && settings.mode === "custom";
   for (const el of grids) if (!custom || !roots.has(el)) clearGrid(el);
   if (custom)
     for (const root of roots) {
@@ -167,12 +175,12 @@ function render() {
     lookup.pause();
     refill.reset();
     report = emptyReport(bewly && !bewly.recommended ? "otherTab" : "empty");
-    report.environment = bewly?.name ?? "";
+    report.environment = list ? lists[type].name : (bewly?.name ?? "");
     bar.remove();
     return;
   }
   const result = emptyReport("ready");
-  result.environment = bewly?.name ?? "B 站原生";
+  result.environment = list ? lists[type].name : (bewly?.name ?? "B 站原生");
   result.scanned = cards.size;
   result.revealed = revealed;
   const matched: HTMLElement[] = [];
@@ -217,11 +225,19 @@ function render() {
     ).length;
   const target = opened?.card;
   const menuVideo =
-    target && !target.subcategory && !target.ad && !target.live && !target.kind
+    target &&
+    (!target.subcategory || (list && !target.uid)) &&
+    !target.ad &&
+    !target.live &&
+    !target.kind
       ? target.video
       : undefined;
-  const zoneField = target?.category ? "子分区" : "分区";
-  result.lookup = lookup.update(cards, settings, menuVideo);
+  const zoneField = target?.subcategory
+    ? "UID"
+    : target?.category
+      ? "子分区"
+      : "分区";
+  result.lookup = lookup.update(cards, settings, menuVideo, list);
   if (opened)
     updateMenu(
       opened.btn,
@@ -235,11 +251,11 @@ function render() {
   coverage(result, settings, [...cards.values()]);
   result.refill = refill.update(
     cards,
-    settings.enabled && result.hidden > 0,
+    !list && settings.enabled && result.hidden > 0,
     result.environment,
   );
   report = result;
-  if (bewly) return;
+  if (bewly || list) return;
   const root = roots.values().next().value!;
   if (bar.nextElementSibling !== root) root.before(bar);
   nav.hidden = !custom;
@@ -299,25 +315,45 @@ const shadowObserver = new MutationObserver((records) => {
 });
 const observer = new MutationObserver((records) => {
   let update = false;
+  const type = scope();
+  if (!type) return;
+  const list = type !== "home";
+  const candidates = list ? lists[type].selector : cells + ",#bewly";
+  const changed = list
+    ? type === "related"
+      ? ".video-page-card-small"
+      : ".video-card"
+    : candidates;
   for (const r of records) {
     const node =
       r.target instanceof Element ? r.target : r.target.parentElement;
     if (!node || node.closest(".brw-bar,.brw-menu,.brw-toast,.brw-more"))
       continue;
-    const el = outer(node);
+    // Never rescan recommendations on each playback tick, danmaku or comment.
+    if (!list && node.parentElement?.closest(".recommended-swipe")) continue;
+    if (
+      !list &&
+      node.matches(".recommended-swipe") &&
+      r.attributeName !== "class"
+    )
+      continue;
+    if (
+      list &&
+      node.closest("#bilibili-player,.bpx-player-container,bili-comments")
+    )
+      continue;
+    const el = list ? node.closest<HTMLElement>(candidates) : outer(node);
     if (el) {
       dirty.add(el);
       update = true;
     } else if (
-      node.id === "bewly" ||
+      (!list && node.id === "bewly") ||
       cards.has(node as HTMLElement) ||
-      (r.attributeName === "class" && node.querySelector(cells)) ||
+      (r.attributeName === "class" && node.querySelector(candidates)) ||
       [...r.addedNodes, ...r.removedNodes].some(
         (n) =>
           n instanceof Element &&
-          (n === bar ||
-            n.matches(cells + ",#bewly") ||
-            n.querySelector(cells + ",#bewly")),
+          (n === bar || n.matches(changed) || n.querySelector(changed)),
       )
     )
       update = true;
@@ -325,7 +361,7 @@ const observer = new MutationObserver((records) => {
   if (update) schedule();
 });
 function watch() {
-  if (home() && settings.mode !== "original") {
+  if (scope() && settings.mode !== "original") {
     if (shadow)
       shadowObserver.observe(shadow, {
         childList: true,
@@ -341,6 +377,8 @@ function watch() {
           "i-mingcute:movie-line",
           "data-rname",
           "data-tname",
+          "data-channel-name",
+          "data-rcmd-reason",
           "data-up-level",
           "hidden",
           "aria-hidden",
@@ -357,6 +395,8 @@ function watch() {
         "title",
         "data-rname",
         "data-tname",
+        "data-channel-name",
+        "data-rcmd-reason",
         "data-category-name",
         "data-up-level",
         "data-author-level",
@@ -371,7 +411,13 @@ function navigate() {
   frame = 0;
   reset();
   report = emptyReport(
-    !home() ? "away" : settings.mode === "original" ? "original" : "loading",
+    !scope()
+      ? pageType(location.pathname)
+        ? "disabled"
+        : "away"
+      : settings.mode === "original"
+        ? "original"
+        : "loading",
   );
   if (report.state === "loading") {
     watch();
@@ -383,12 +429,14 @@ async function refresh() {
   try {
     const next = await load();
     if (token !== serial) return;
-    const changed = settings.mode !== next.mode;
+    const previousScope = scope();
+    const modeChanged = settings.mode !== next.mode;
     refill.reset();
     if (!next.lookup || !next.enabled) lookup.reset();
     settings = next;
     decide = compile(settings);
-    if (changed || report.state !== "ready") navigate();
+    if (modeChanged || previousScope !== scope() || report.state !== "ready")
+      navigate();
     else schedule();
   } catch {
     if (token === serial) {
@@ -425,7 +473,7 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     refill.pause();
     lookup.pause();
-  } else if (home() && settings.mode !== "original") schedule();
+  } else if (scope() && settings.mode !== "original") schedule();
 });
 let scrollTimer = 0;
 function afterScroll(event: Event) {

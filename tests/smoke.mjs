@@ -266,7 +266,7 @@ try {
   await page.evaluate(() => history.pushState(null, "", "/video/av42"));
   await page.locator(".brw-bar").waitFor({ state: "detached" });
   await visible(5, true);
-  await popup.getByText("当前不是 B 站首页").waitFor();
+  await popup.getByText("当前页面未开启联动").waitFor();
   assert.deepEqual(errors, []);
   assert.deepEqual(requests, []);
   console.log(

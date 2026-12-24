@@ -7,6 +7,7 @@ import {
   type Settings,
   type Group,
 } from "./filter.ts";
+import { exportRules, importRules, ruleCount } from "./backup.ts";
 import { load, save, edit } from "./storage.ts";
 import { zoneGroups } from "./zones.ts";
 import { refillLabels } from "./refill.ts";
@@ -22,6 +23,15 @@ const modes = [
   ["original", "官方原版"],
   ["enhanced", "原版增强"],
   ["custom", "自定义网格"],
+] as const;
+const scopes = [
+  ["related", "播放页相关推荐"],
+  ["popular", "热门视频列表"],
+] as const;
+const special = [
+  ["banner", "首页轮播"],
+  ["gameEntry", "游戏入口"],
+  ["activity", "活动入口"],
 ] as const;
 const kinds = [
   ["live", "屏蔽直播"],
@@ -40,9 +50,41 @@ const group = ref<Group>(groups[0]),
   lookupSwitch = ref<HTMLButtonElement>(),
   input = ref<HTMLInputElement>();
 const items = computed(() => lines(s.value[group.value.key]));
-const total = computed(() =>
-  groups.reduce((n, g) => n + lines(s.value[g.key]).length, 0),
-);
+const total = computed(() => ruleCount(s.value));
+const fileInput = ref<HTMLInputElement>();
+const pending = ref<ReturnType<typeof importRules>>();
+const backupError = ref("");
+function download() {
+  const a = document.createElement("a");
+  const url = URL.createObjectURL(
+    new Blob([exportRules(s.value)], { type: "application/json" }),
+  );
+  a.href = url;
+  a.download = "BiliRoaming-Web-rules.json";
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+async function preview(event: Event) {
+  const el = event.target as HTMLInputElement,
+    file = el.files?.[0];
+  el.value = "";
+  if (!file) return;
+  backupError.value = "";
+  pending.value = undefined;
+  try {
+    if (file.size > 2 * 1024 * 1024) throw Error("备份不能超过 2 MB");
+    pending.value = importRules(await file.text());
+  } catch (e) {
+    backupError.value = e instanceof Error ? e.message : "无法读取文件";
+  }
+}
+async function restore() {
+  const rules = pending.value;
+  if (rules && (await action(() => save(rules), "已恢复屏蔽规则"))) {
+    pending.value = undefined;
+    select(groups[0]);
+  }
+}
 const reason = computed(() =>
   Object.entries(report.value.reasons)
     .map(([k, n]) => `${k} ${n}`)
@@ -51,12 +93,13 @@ const reason = computed(() =>
 const help = computed(
   () =>
     ({
-      offline: "请打开 B 站首页。若已打开，重新加载扩展后刷新网页。",
-      away: "请回到 www.bilibili.com 首页查看过滤结果。",
+      offline: "请打开 B 站。若已打开，重新加载扩展后刷新网页。",
+      disabled: "在设置的「页面联动」中开启当前列表，沿用首页规则。",
+      away: "支持首页、普通视频播放页和热门视频列表。",
       otherTab: "切换到个性推荐后自动恢复过滤。",
-      empty: "等待推荐加载。若卡片已出现，请刷新首页检查页面适配。",
+      empty: "等待视频列表加载。若卡片已出现，请刷新网页检查页面适配。",
       loading: "正在连接当前标签页…",
-      error: "请刷新首页，检查本机设置。",
+      error: "请刷新网页，检查本机设置。",
       original: "选择原版增强或自定义网格后才会处理卡片。",
       ready: "",
     })[report.value.state],
@@ -245,7 +288,7 @@ function options() {
         </div>
         <p>{{ reason || "没有卡片命中已开启的规则。" }}</p>
         <div class="result">
-          <strong>字段识别</strong><small>可读取 / 普通视频</small>
+          <strong>字段识别</strong><small>可读取 / 适用卡片</small>
         </div>
         <div
           class="meter"
@@ -256,6 +299,8 @@ function options() {
             ...(s.zones.trim() ? ['子分区'] : []),
             '等级',
             '频道',
+            '推荐原因',
+            'UID',
             ...(s.vertical ? ['横竖屏'] : []),
           ]"
           :key="name"
@@ -284,7 +329,11 @@ function options() {
           v-if="
             s.enabled &&
             !s.lookup &&
-            (s.zones.trim() || s.minLevel || s.vertical)
+            (s.zones.trim() ||
+              s.minLevel ||
+              s.vertical ||
+              ((s.popular || s.related) &&
+                (s.block.trim() || s.minSeconds || s.maxSeconds)))
           "
         >
           仅使用页面字段。可在设置开启「公开数据补全」。
@@ -293,7 +342,11 @@ function options() {
           v-if="
             s.lookup &&
             s.enabled &&
-            (s.zones.trim() || s.minLevel || s.vertical)
+            (s.zones.trim() ||
+              s.minLevel ||
+              s.vertical ||
+              ((s.popular || s.related) &&
+                (s.block.trim() || s.minSeconds || s.maxSeconds)))
           "
         >
           仅补全屏内视频，统计包含屏外已加载卡片。
@@ -304,13 +357,13 @@ function options() {
         <p v-else>缺少字段时跳过对应条件，不当作零。</p>
       </template>
       <button class="primary go" @click="options">
-        首页推送过滤器 <span>{{ total }} 条屏蔽　→</span>
+        推荐过滤器 <span>{{ total }} 条屏蔽　→</span>
       </button>
     </template>
     <template v-else-if="loaded">
       <div class="intro">
         <div>
-          <h1>首页推送过滤器</h1>
+          <h1>推荐过滤器</h1>
           <p>移到视频封面，点左上角「•••」即可添加漫游屏蔽。</p>
         </div>
         <div class="modes">
@@ -338,6 +391,21 @@ function options() {
       <p v-if="legacy" class="hint">
         已保留旧版数据。最高播放量、放行名单、手填资料与严格模式不再参与过滤。
       </p>
+      <section class="scope-panel">
+        <div>
+          <h2>页面联动</h2>
+          <p>共享首页规则。仅过滤列表，不更改播放器或自动连播。</p>
+        </div>
+        <div v-for="[key, label] in scopes" :key="key" class="switchRow">
+          {{ label
+          }}<button
+            role="switch"
+            :aria-label="label"
+            :aria-checked="s[key]"
+            @click="change({ [key]: !s[key] })"
+          ></button>
+        </div>
+      </section>
       <div class="columns">
         <div class="side">
           <section>
@@ -381,6 +449,19 @@ function options() {
               ></button>
             </div>
           </section>
+          <section>
+            <h2>隐藏首页入口</h2>
+            <div v-for="[key, label] in special" :key="key" class="switchRow">
+              {{ label
+              }}<button
+                role="switch"
+                :aria-label="label"
+                :aria-checked="s[key]"
+                @click="change({ [key]: !s[key] })"
+              ></button>
+            </div>
+            <p>仅限原生首页。游戏入口不包括游戏区投稿。</p>
+          </section>
           <section class="extras">
             <h2>网页扩展项</h2>
             <label
@@ -414,7 +495,8 @@ function options() {
               ></button>
             </div>
             <p>
-              开启后，按分区、等级或竖屏规则查询屏内视频；点卡片「•••」也会查询缺失的分区或子分区。只向
+              开启后，按分区、等级或竖屏规则查询屏内视频；联动列表也会按规则补查缺失的
+              UID 和时长。点「•••」可补查分区、子分区和联动列表缺失的 UID。只向
               B 站发送视频 ID 或 UP 主 UID，不带 Cookie，不发送规则。每轮最多 48
               次。
             </p>
@@ -422,7 +504,7 @@ function options() {
               v-if="!s.lookup && (s.minLevel || s.zones.trim() || s.vertical)"
               class="hint"
             >
-              补全未开启。首页通常不提供分区、等级和横竖屏信息，缺失时会跳过这些条件。
+              补全未开启。页面缺少分区、等级或横竖屏信息时，跳过对应条件。
             </p>
           </section>
         </div>
@@ -521,7 +603,7 @@ function options() {
               }}关键词同时匹配一级和子分区名称，例如「游戏」或「射击游戏」。
             </p>
             <p v-if="!s.lookup" class="hint">
-              首页通常不提供分区。<button
+              页面通常不提供分区。<button
                 class="link"
                 @click="lookupSwitch?.focus()"
               >
@@ -576,7 +658,46 @@ function options() {
                 stroke-linecap="round"
               /></svg
             ><strong>还没有{{ group.label }}屏蔽规则</strong>
-            <p>可在这里添加，也可从首页卡片直接选取。</p>
+            <p>可在这里添加，也可从视频卡片直接选取。</p>
+          </div>
+        </section>
+        <section class="backup">
+          <div class="backup-head">
+            <div>
+              <h2>本地规则备份</h2>
+              <p>含六组规则、正则开关、门槛和类型。明文文件，请妥善保管。</p>
+            </div>
+            <div class="backup-actions">
+              <input
+                ref="fileInput"
+                type="file"
+                accept=".json,application/json"
+                hidden
+                @change="preview"
+              /><button @click="fileInput?.click()">导入规则</button
+              ><button @click="download">导出规则</button>
+            </div>
+          </div>
+          <p v-if="backupError" role="alert" class="hint">{{ backupError }}</p>
+          <div v-if="pending" class="hint">
+            <strong
+              >确认用 {{ ruleCount(pending) }} 条规则替换当前
+              {{ total }} 条？</strong
+            >
+            <p>
+              {{
+                groups
+                  .map((g) => g.label + " " + lines(pending![g.key]).length)
+                  .join(" · ")
+              }}
+            </p>
+            <p>
+              同时替换筛选门槛、类型和正则开关。不会改变联网、页面联动或布局。仅导入可信来源的备份。
+            </p>
+            <div class="backup-actions">
+              <button @click="pending = undefined">取消</button
+              ><button @click="restore">确认替换</button>
+            </div>
           </div>
         </section>
       </div>

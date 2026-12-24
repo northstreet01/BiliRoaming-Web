@@ -1,3 +1,4 @@
+import { labels } from "./pages.ts";
 import { pageZone } from "./zones.ts";
 import { videoId, cardKind } from "./metadata.ts";
 import { duration, views, type Card } from "./filter.ts";
@@ -70,6 +71,7 @@ export function readBewly(el: HTMLElement): Card {
   const time =
     text(".video-card-cover-stats__item--duration") ??
     text('[class~="group/cover"] > [pos~="bottom-0"][pos~="right-0"]');
+  const fields = labels(card);
   const href = card.querySelector<HTMLAnchorElement>(titleLink)?.href;
   return {
     video: videoId(href),
@@ -85,10 +87,12 @@ export function readBewly(el: HTMLElement): Card {
       card.dataset.rname?.trim() ||
         text('a.video-card-meta__chip[data-meta-priority="1"]'),
     ),
-    reason: text(
-      '[mt-2] > span[bg="$bew-theme-color-20"]:not(.video-card-meta__chip):not([data-meta-priority])',
-    ),
-    channel: card.dataset.tname?.trim() || undefined,
+    reason:
+      fields.reason ||
+      text(
+        '[mt-2] > span[bg="$bew-theme-color-20"]:not(.video-card-meta__chip):not([data-meta-priority])',
+      ),
+    channel: fields.channel,
     level: /^[0-6]$/.test(card.dataset.upLevel ?? "")
       ? Number(card.dataset.upLevel)
       : undefined,
