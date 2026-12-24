@@ -44,6 +44,28 @@ test("单独恢复或屏内补查超过 4.2 秒才淘汰时不重置补位次数
       full && !restored,
       restored ? new Set([el]) : undefined,
     );
+  // Even a wheel right after signal six must preserve the minimum interval.
+  // Continuous trackpad momentum is one gesture, not unlimited new rounds.
+  run();
+  now += 180;
+  for (let i = 1; i <= 6; i++) {
+    run();
+    assert.equal(loads, i);
+    if (i < 6) now += 1100;
+  }
+  refill.down();
+  run();
+  for (let tick = 1; tick <= 80; tick++) {
+    now += 100;
+    refill.down();
+    run();
+    assert.equal(loads, Math.min(12, 6 + Math.floor(tick / 11)));
+  }
+  assert.equal(run(), "limit");
+  now += 500;
+  refill.down();
+  refill.pause();
+  assert.equal(run(), "limit");
   for (const restored of [true, false])
     for (const delay of [4500, 16500]) {
       refill.reset();

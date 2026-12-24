@@ -3,7 +3,9 @@ import { zoneGroups } from "./zones.ts";
 import { fetchInfo, Refused, type Info } from "./metadata.ts";
 
 const LIMIT = 48,
-  INTERVAL = 750;
+  INTERVAL = 750,
+  BATCH_SIZE = 3,
+  MAX_HOLD = 1800;
 // Only share explicit, consistent badges within the current DOM snapshot.
 // Recompute on slot reuse even when public lookups are disabled.
 export function pageLevels(cards: Iterable<Card>) {
@@ -63,7 +65,26 @@ export function createLookup(schedule: () => void) {
   let zoneRules = "";
   const needsChild = new Set<string>();
   const queue = new Set<string>();
+  // Keep completed home lookups outside the projected cache. DOM updates
+  // and popup polling must not expose a half-finished batch to the filter.
+  const staged = new Map<string, Info>();
+  let batchTimer = 0,
+    immediate = false;
+  function commit() {
+    clearTimeout(batchTimer);
+    for (const [key, info] of staged) {
+      if (key.startsWith("up:")) levels.set(key.slice(3), info.level ?? null);
+      else videos.set(key, info);
+      if (info.uid && info.level != null) levels.set(info.uid, info.level);
+    }
+    staged.clear();
+  }
+  function publish() {
+    commit();
+    schedule();
+  }
   function pause() {
+    commit();
     filtering = false;
     queue.clear();
     withDetails.clear();
@@ -124,10 +145,9 @@ export function createLookup(schedule: () => void) {
     }
     if (controller.signal.aborted) return;
     running = undefined;
-    if (key.startsWith("up:"))
-      levels.set(key.slice(3), info ? (info.level ?? null) : undefined);
-    else videos.set(key, info);
-    if (info?.uid && info.level != null) levels.set(info.uid, info.level);
+    if (info) staged.set(key, info);
+    else if (key.startsWith("up:")) levels.set(key.slice(3), undefined);
+    else videos.set(key, undefined);
     if (info && Object.keys(info).length) consecutive = 0;
     else {
       if (!info) failures++;
@@ -135,7 +155,22 @@ export function createLookup(schedule: () => void) {
       next = performance.now() + 2000 * consecutive;
       if (!stopped && consecutive >= 3) stopped = "连续未取得资料，已停止补全";
     }
-    schedule();
+    if (
+      immediate ||
+      consecutive ||
+      spent >= LIMIT ||
+      queue.size <= 1 ||
+      staged.size >= BATCH_SIZE
+    ) {
+      publish();
+      return;
+    }
+    // A slow next response must not hold earlier matches indefinitely.
+    if (staged.size === 1) batchTimer = window.setTimeout(publish, MAX_HOLD);
+    timer = window.setTimeout(
+      schedule,
+      Math.max(0, Math.ceil(next - performance.now())),
+    );
   }
   function update(
     cards: Map<HTMLElement, Card>,
@@ -165,11 +200,18 @@ export function createLookup(schedule: () => void) {
       clearCache();
       return "";
     }
-    if (document.hidden || !cards.size) {
+    // Let parser-provided feed fields arrive before spending a public query.
+    if (document.hidden || document.readyState === "loading" || !cards.size) {
       pause();
       return "";
     }
     if (stopped) return stopped;
+    immediate = list || !!menu;
+    if (staged.size && immediate) {
+      publish();
+      filtering = true;
+      return "正在应用补全结果";
+    }
     const zones = !!s.zones.trim();
     if (menu && !videos.has(menu)) queue.add(menu);
     const pending: {
@@ -233,6 +275,19 @@ export function createLookup(schedule: () => void) {
     // profile first. Missing levels fall back to the UID on the next pass.
     for (const { key, uid } of pending)
       if (!uid || !withDetails.has(uid)) queue.add(key);
+    // Deduplicate both video details and embedded profile results while
+    // waiting for publication. Re-evaluate the visible queue at each start.
+    for (const [key, info] of staged) {
+      queue.delete(key);
+      if (info.uid && info.level != null) queue.delete(`up:${info.uid}`);
+    }
+    if (staged.size) {
+      filtering = true;
+      if (!queue.size && !running) {
+        publish();
+        return "正在应用补全结果";
+      }
+    }
     // Scrolling may change priority, but should not discard a paid-for
     // response. A result is cached by ID only, never assigned to an old slot.
     if (running) {
@@ -273,6 +328,7 @@ export function createLookup(schedule: () => void) {
     return requestState(id);
   }
   function requestState(id: string) {
+    if (staged.has(id)) return "等待批量应用";
     if (running?.key === id) return "补查中";
     if (stopped) return "已停止补全";
     if (spent >= LIMIT) return "已达上限";

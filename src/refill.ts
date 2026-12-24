@@ -10,7 +10,13 @@ export const refillLabels = {
   limit: "本轮补充已达上限",
   stalled: "暂未加载到更多推荐",
 };
+export function refillLabel(state: RefillState, home: boolean) {
+  return home && (state === "limit" || state === "stalled")
+    ? "向下滚动自动继续补充"
+    : refillLabels[state];
+}
 const MAX_ATTEMPTS = 6,
+  HOME_DELAY = 180,
   INITIAL_DELAY = 550,
   INTERVAL = 1100,
   STALL = 4200,
@@ -23,6 +29,7 @@ function needsMore(
   viewport: HTMLElement | null,
   cards: Map<HTMLElement, Card>,
   page: Page,
+  scrollingDown: boolean,
 ) {
   const bounds = grid.getBoundingClientRect();
   const bottom = Math.min(
@@ -45,11 +52,10 @@ function needsMore(
     const rect = el.getBoundingClientRect();
     if (!rect.height || !rect.width) continue;
     if (page === "related" && ++count >= 5) return false;
-    if (
-      rect.bottom >=
-      bottom + (page === "home" ? Math.min(100, rect.height / 3) : 0)
-    )
-      return false;
+    const buffer = scrollingDown
+      ? Math.min(220, rect.height)
+      : Math.min(100, rect.height / 3);
+    if (rect.bottom >= bottom + (page === "home" ? buffer : 0)) return false;
   }
   return true;
 }
@@ -125,7 +131,9 @@ export function createRefill(schedule: () => void) {
   let state: RefillState = "idle",
     attempts = 0,
     started = 0,
-    lastAttempt = 0,
+    lastAttempt = -Infinity,
+    gesture = -Infinity,
+    canContinue = false,
     settled = 0;
   const seen = new Set<string>();
   function cleanup() {
@@ -133,13 +141,27 @@ export function createRefill(schedule: () => void) {
     restore?.();
     restore = undefined;
   }
+  // A real downward gesture grants at most one short-lived continuation.
+  // Scroll notifications alone (including layout anchoring) cannot grant it.
+  function down() {
+    if (document.hidden) return;
+    const now = performance.now();
+    const fresh = now - gesture > 400;
+    gesture = now;
+    if (fresh) canContinue = true;
+    if (fresh || (canContinue && (state === "stalled" || state === "limit")))
+      schedule();
+  }
   function pause() {
+    gesture = -Infinity;
+    canContinue = false;
     cleanup();
     clearTimeout(timer);
   }
   function reset() {
     pause();
     root = undefined;
+    lastAttempt = -Infinity;
     attempts = 0;
     state = "idle";
     settled = 0;
@@ -172,15 +194,16 @@ export function createRefill(schedule: () => void) {
     const cat =
       environment === "BewlyCat" &&
       grid.querySelector(":scope > .load-more-sentinel");
-    if (root !== grid) reset();
+    if (root && root !== grid) reset();
     if (!active && !root) return "idle";
-    if (document.hidden) {
+    if (document.hidden || document.readyState === "loading") {
       pause();
       return state;
     }
     const now = performance.now();
     clearTimeout(timer);
-    if (!active || !needsMore(grid, viewport, cards, page)) {
+    const scrolling = page === "home" && now - gesture <= 1200;
+    if (!active || !needsMore(grid, viewport, cards, page, scrolling)) {
       // A newly added row can look full until its metadata arrives. Keep
       // the round's budget until the list has actually stayed full.
       // Temporarily restored cards can fill the screen too. Re-blocking
@@ -214,6 +237,23 @@ export function createRefill(schedule: () => void) {
         ? !!control
         : page === "popular" || !!(viewport || anchor || cat);
     if (!hasLoader && !root) return "unavailable";
+    if (
+      scrolling &&
+      canContinue &&
+      hasLoader &&
+      root &&
+      (state === "limit" ||
+        state === "stalled" ||
+        attempts >= MAX_ATTEMPTS ||
+        now >= started + DEADLINE)
+    ) {
+      // Keep lastAttempt: even a new round cannot send two signals too close.
+      attempts = 0;
+      seen.clear();
+      started = now;
+      state = "loading";
+      canContinue = false;
+    }
     if (state === "limit") return state;
     if (!root) {
       root = grid;
@@ -224,7 +264,8 @@ export function createRefill(schedule: () => void) {
     if (now >= deadline) return (state = "limit");
     // Reordering/duplicating a batch is not progress. Virtual grids can
     // legitimately reuse every slot, even for videos with identical titles.
-    let due = attempts ? lastAttempt + INTERVAL : started + INITIAL_DELAY;
+    const delay = page === "home" ? HOME_DELAY : INITIAL_DELAY;
+    let due = Math.max(lastAttempt + INTERVAL, started + delay);
     if (now >= due) {
       const batch = new Set<string>();
       for (const [el, c] of cards)
@@ -263,5 +304,5 @@ export function createRefill(schedule: () => void) {
     );
     return state;
   }
-  return { update, reset, pause };
+  return { update, reset, pause, down };
 }

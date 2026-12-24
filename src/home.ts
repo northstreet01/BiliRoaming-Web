@@ -1,7 +1,7 @@
 import { lists, pageType, readList } from "./pages.ts";
 import { createLocal, readFeed } from "./local.ts";
 import { createLookup } from "./lookup.ts";
-import { createRefill, refillLabels } from "./refill.ts";
+import { createRefill, refillLabel } from "./refill.ts";
 import { compile, defaults, type Card } from "./filter.ts";
 import { bewlyHome, bewlyChanged, readBewly, styleBewly } from "./bewly.ts";
 import { createReview, type Inspection } from "./review.ts";
@@ -58,12 +58,7 @@ for (const [name, path] of [
   link.href = path;
   nav.append(link);
 }
-const more = tag("button", "继续补充");
-more.onclick = () => {
-  refill.reset();
-  schedule();
-};
-bar.append(title, counts, warning, nav, toggle, expand, more, details);
+bar.append(title, counts, warning, nav, toggle, expand, details);
 details.hidden = true;
 expand.onclick = () => {
   details.hidden = !details.hidden;
@@ -103,10 +98,13 @@ function setShadow(next: ShadowRoot | null) {
   shadow?.addEventListener("scroll", dismiss, true);
 }
 function reset() {
+  cancelAnimationFrame(eagerFrame);
+  eagerFrame = 0;
   review.reset();
   lookup.reset();
   local.reset();
   clearTimeout(scrollTimer);
+  scrollTimer = 0;
   refill.reset();
   shadowObserver.disconnect();
   clearTimeout(retry);
@@ -211,6 +209,7 @@ function render() {
   }
   const result = emptyReport("ready");
   result.environment = environment;
+  result.home = !list;
   result.scanned = cards.size;
   result.revealed = revealed;
   const { matches, hidden } = review;
@@ -244,7 +243,8 @@ function render() {
       if (filtered) dismiss();
       else opened = { btn, card: c, el, reason };
     }
-    btn.parentElement?.classList.add("brw-host");
+    if (!btn.parentElement?.classList.contains("brw-host"))
+      btn.parentElement?.classList.add("brw-host");
     const mark = !filtered && reason;
     btn.classList.toggle("brw-hit", !!mark);
     setText(btn, mark ? `命中 · ${mark}` : "•••");
@@ -326,7 +326,6 @@ function render() {
     counts,
     `扫描 ${result.scanned}　命中 ${result.matched}　已隐藏 ${result.hidden}${result.restored ? `　单独恢复 ${result.restored}` : ""}`,
   );
-  more.hidden = result.refill !== "stalled" && result.refill !== "limit";
   const miss = result.missing.length
     ? `字段识别不足：${result.missing.join("、")}`
     : "";
@@ -334,7 +333,7 @@ function render() {
     warning,
     revealed || result.hidden + result.restored < result.matched
       ? status(result)
-      : refillLabels[result.refill] || result.lookup || miss,
+      : refillLabel(result.refill, result.home) || result.lookup || miss,
   );
   warning.hidden = !warning.textContent;
   toggle.hidden = !revealed && !result.matched;
@@ -372,8 +371,33 @@ function schedule() {
       run();
     });
 }
+// A feed can insert cards *inside* its animation callback. Deferring that
+// mutation to another animation frame paints unfiltered cards once. Process
+// one insertion batch in the current microtask checkpoint; coalesce further
+// mutations until the next frame, including changes from the other observer.
+let eagerFrame = 0;
+function cardsChanged(records: MutationRecord[]) {
+  if (
+    eagerFrame ||
+    scope() !== "home" ||
+    document.hidden ||
+    !records.some((r) => r.addedNodes.length || r.attributeName === "href")
+  ) {
+    schedule();
+    return;
+  }
+  eagerFrame = requestAnimationFrame(() => {
+    eagerFrame = 0;
+  });
+  queueMicrotask(() => {
+    if (!eagerFrame || !scope() || settings.mode === "original") return;
+    cancelAnimationFrame(frame);
+    frame = 0;
+    run();
+  });
+}
 const shadowObserver = new MutationObserver((records) => {
-  if (bewlyChanged(records, dirty)) schedule();
+  if (bewlyChanged(records, dirty)) cardsChanged(records);
 });
 const observer = new MutationObserver((records) => {
   let update = false;
@@ -421,7 +445,7 @@ const observer = new MutationObserver((records) => {
     )
       update = true;
   }
-  if (update) schedule();
+  if (update) cardsChanged(records);
 });
 function watch() {
   if (scope() && settings.mode !== "original") {
@@ -452,7 +476,8 @@ function watch() {
           "aria-hidden",
         ],
       });
-    observer.observe(document.body, {
+    // At document_start the parser may not have created <body> yet.
+    observer.observe(document.body ?? document, {
       childList: true,
       subtree: true,
       characterData: true,
@@ -542,7 +567,7 @@ chrome.runtime.onMessage.addListener((m, sender, respond) => {
     report.state === "otherTab"
   ) {
     if (m.type === "brw-lookup") lookup.more();
-    if (m.type === "brw-refill") refill.reset();
+    if (m.type === "brw-refill" && !report.home) refill.reset();
     if (m.type === "brw-reveal" && report.state === "ready") {
       revealed = !revealed;
       refill.reset();
@@ -585,11 +610,104 @@ function afterScroll(event: Event) {
     !settings.enabled
   )
     return;
-  clearTimeout(scrollTimer);
-  scrollTimer = window.setTimeout(schedule, 200);
+  // Throttle rather than waiting for a continuous scroll to stop.
+  if (!scrollTimer)
+    scrollTimer = window.setTimeout(() => {
+      scrollTimer = 0;
+      schedule();
+    }, 120);
 }
+// A short or completely filtered grid can have no scroll range. Observe
+// intent without consuming input or moving the document/Bewly viewport.
+function downward(event: Event) {
+  if (
+    !event.isTrusted ||
+    event.defaultPrevented ||
+    document.hidden ||
+    !settings.enabled ||
+    !report.home ||
+    !report.hidden ||
+    revealed
+  )
+    return;
+  for (const el of event.composedPath()) {
+    if (el === document.body || el === document.documentElement) break;
+    if (!(el instanceof HTMLElement)) continue;
+    if (el.matches("[data-overlayscrollbars-viewport]")) break;
+    if (
+      el.isContentEditable ||
+      el.matches(
+        "input,textarea,select,dialog,[role=textbox],[role=dialog],.brw-menu,.brw-toast",
+      )
+    )
+      return;
+    if (event instanceof KeyboardEvent && el.matches("button,[role=button]"))
+      return;
+    if (
+      el.scrollHeight > el.clientHeight &&
+      /^(auto|scroll)$/.test(getComputedStyle(el).overflowY) &&
+      !el.matches("main,#bewly-wrapper,#bewly")
+    )
+      return;
+  }
+  refill.down();
+}
+window.addEventListener(
+  "wheel",
+  (e) => {
+    if (
+      !e.ctrlKey &&
+      !e.shiftKey &&
+      !e.altKey &&
+      !e.metaKey &&
+      e.deltaY > Math.abs(e.deltaX)
+    )
+      downward(e);
+  },
+  { passive: true },
+);
+window.addEventListener("keydown", (e) => {
+  if (
+    !e.repeat &&
+    !e.isComposing &&
+    !e.ctrlKey &&
+    !e.shiftKey &&
+    !e.altKey &&
+    !e.metaKey &&
+    ["PageDown", "End", "ArrowDown", " "].includes(e.key)
+  )
+    downward(e);
+});
+let touchY: number | undefined;
+window.addEventListener(
+  "touchstart",
+  (e) => {
+    touchY =
+      e.isTrusted && e.touches.length === 1 ? e.touches[0].clientY : undefined;
+  },
+  { passive: true },
+);
+window.addEventListener(
+  "touchmove",
+  (e) => {
+    if (e.touches.length !== 1) touchY = undefined;
+    if (touchY !== undefined && touchY - e.touches[0].clientY > 12) {
+      touchY = undefined;
+      downward(e);
+    }
+  },
+  { passive: true },
+);
 window.addEventListener("scroll", afterScroll);
 window.addEventListener("resize", afterScroll);
+// Page-owned feed metadata may be installed after the first DOM scan.
+window.addEventListener(
+  "DOMContentLoaded",
+  () => {
+    if (scope() && settings.mode !== "original") schedule();
+  },
+  { once: true },
+);
 window.addEventListener("popstate", navigate);
 window.addEventListener("pagehide", () => {
   review.reset();

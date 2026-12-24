@@ -11,7 +11,7 @@ import type { Inspection } from "./review.ts";
 import { exportRules, importRules, ruleCount } from "./backup.ts";
 import { load, save, edit } from "./storage.ts";
 import { zoneGroups } from "./zones.ts";
-import { refillLabels } from "./refill.ts";
+import { refillLabel } from "./refill.ts";
 import {
   emptyReport,
   status,
@@ -424,9 +424,12 @@ function options() {
         </template>
         <template v-else>
           <div class="result" v-if="report.refill && report.refill !== 'idle'">
-            <span>{{ refillLabels[report.refill] }}</span>
+            <span>{{ refillLabel(report.refill, report.home) }}</span>
             <button
-              v-if="report.refill === 'stalled' || report.refill === 'limit'"
+              v-if="
+                !report.home &&
+                (report.refill === 'stalled' || report.refill === 'limit')
+              "
               class="link"
               @click="query('brw-refill')"
             >

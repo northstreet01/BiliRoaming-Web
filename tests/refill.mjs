@@ -113,6 +113,32 @@ try {
     await page.locator(".brw-more").first().waitFor({ state: "attached" });
   }
   const loads = () => page.evaluate(() => window.loads);
+  // A framework may mount the whole batch in its own animation callback.
+  // Inspect at the next frame boundary, before a deferred second pass.
+  for (const kind of ["native", "bewly", "cat"]) {
+    await fixture(kind, "full");
+    const firstPaint = await page.locator("#item2").evaluate(
+      (el) =>
+        new Promise((resolve) => {
+          requestAnimationFrame(() => {
+            const nodes = Array.from({ length: 6 }, (_, i) => {
+              const copy = el.cloneNode(true);
+              copy.id = `fresh${i}`;
+              copy.classList.remove("brw-filtered");
+              copy.querySelector(".brw-more")?.remove();
+              copy.querySelector("h3 a").href = `/video/av${80 + i}`;
+              el.before(copy);
+              return copy;
+            });
+            requestAnimationFrame(() =>
+              resolve(nodes.filter((node) => !node.offsetHeight).length),
+            );
+          });
+        }),
+    );
+    console.log("filtered at first frame boundary", kind, firstPaint);
+    assert.equal(firstPaint, 6);
+  }
   await fixture("native", "duplicate");
   await page.waitForTimeout(5100);
   assert.equal(await loads(), 1);
@@ -193,11 +219,48 @@ try {
   await page.bringToFront();
   await page.waitForTimeout(950);
   assert.equal(await loads(), 6);
-  await report("brw-refill");
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("scroll"));
+    document.dispatchEvent(
+      new WheelEvent("wheel", { bubbles: true, deltaY: 500 }),
+    );
+  });
+  await page.mouse.move(500, 190);
+  await page.mouse.wheel(0, -300);
+  await page.locator(".brw-bar").getByText("向下滚动自动继续补充").waitFor();
+  assert.equal(await page.getByRole("button", { name: "继续补充" }).count(), 0);
+  await page.evaluate(() => {
+    const field = document.createElement("textarea");
+    document.body.append(field);
+    field.focus();
+  });
+  await page.keyboard.press("PageDown");
+  await page.locator("textarea").evaluate((el) => el.remove());
+  await page.waitForTimeout(900);
+  assert.equal(await loads(), 6);
+  await page.mouse.wheel(0, 300);
   await page.waitForFunction(() => window.loads === 7, null, { timeout: 2500 });
   await page.evaluate(() => history.pushState(null, "", "/video/av42"));
   await page.waitForTimeout(1300);
   assert.equal(await loads(), 7);
+  console.log(
+    "PASS native limit: a real downward wheel resumes, no button needed",
+  );
+  for (const kind of ["bewly", "cat"]) {
+    await fixture(kind, "stall");
+    await page.waitForTimeout(5000);
+    assert.equal((await report()).refill, "stalled");
+    assert.equal(await loads(), 1);
+    await page.mouse.move(500, 190);
+    if (kind === "bewly") await page.mouse.wheel(0, 300);
+    else await page.keyboard.press("PageDown");
+    await page.waitForFunction(() => window.loads === 2, null, {
+      timeout: 2000,
+    });
+    await page.waitForTimeout(1200);
+    assert.equal(await loads(), 2);
+    console.log("PASS downward continuation after stall", kind);
+  }
   assert.deepEqual(requests, []);
   console.log(
     "PASS full, reveal, original, other tab, stalled, capped, retry, navigation, zero network",

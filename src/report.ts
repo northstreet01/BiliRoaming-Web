@@ -22,6 +22,7 @@ export function emptyReport(
   return {
     state,
     environment: "",
+    home: false,
     lookup: "",
     refill: "idle" as RefillState,
     scanned: 0,

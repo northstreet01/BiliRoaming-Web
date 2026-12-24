@@ -34,9 +34,20 @@ try {
       headers: { "Access-Control-Allow-Origin": "https://www.bilibili.com" },
     });
   const slow = new Map();
+  let parserBlocked = false;
   await ctx.route("**/*", async (route) => {
     const req = route.request(),
       url = req.url();
+    if (url === root + "wait.js") {
+      parserBlocked = true;
+      await new Promise((resolve) => setTimeout(resolve, 1400));
+      return route.fulfill({ contentType: "text/javascript", body: "" });
+    }
+    if (url === root + "?early")
+      return route.fulfill({
+        contentType: "text/html;charset=utf-8",
+        body: `<div class="container">${card(1, 1, 11)}${card(2, 2, 22)}</div><script src="/wait.js"></script>`,
+      });
     if (url === root)
       return route.fulfill({
         contentType: "text/html;charset=utf-8",
@@ -475,6 +486,75 @@ try {
   await visible(32, true);
   console.log(
     "PASS per-profile queue, failure, valid missing level and no diagnostic requests",
+  );
+  // A slow parser-blocking script after the feed must not delay local rules.
+  await set({ lookup: false, minLevel: 0, zones: "", titles: "样本 1" });
+  await page.goto(root + "?early", { waitUntil: "commit" });
+  await until(() => parserBlocked);
+  await page.locator("#c2").waitFor();
+  await page.waitForTimeout(350);
+  const early = await page.evaluate(() => [
+    document.readyState,
+    !!document.querySelector("#c1.brw-filtered"),
+    document.querySelector("#c2").offsetHeight > 0,
+  ]);
+  console.log("parser still loading, local filtered, kept visible", early);
+  await page.waitForLoadState();
+  await set({ titles: "" });
+  await page.goto(root);
+  await page.locator(".brw-bar").waitFor();
+  const sample = [41, 43, 45, 47, 49, 51];
+  await page.locator(".container").evaluate(
+    (grid, html) => {
+      grid.style.cssText = "display:grid;grid-template-columns:repeat(3,1fr)";
+      grid.innerHTML = html;
+      window.steps = [];
+      new MutationObserver(() => {
+        const count = grid.querySelectorAll(".brw-filtered").length;
+        if (count !== (window.steps.at(-1) ?? 0)) window.steps.push(count);
+      }).observe(grid, {
+        attributes: true,
+        attributeFilter: ["class"],
+        subtree: true,
+      });
+    },
+    sample.map((n) => card(n, n, n * 11)).join(""),
+  );
+  const offset = calls.length;
+  await set({ lookup: true, zones: "游戏" });
+  await until(() => calls.length >= offset + 1);
+  for (let i = 0; i < 4; i++) {
+    await page.waitForTimeout(100);
+    await send({ type: "brw-status" });
+  }
+  await page
+    .locator(".feed-card.brw-filtered")
+    .nth(5)
+    .waitFor({ state: "attached" });
+  const steps = await page.evaluate(() => window.steps);
+  console.log(
+    "six zone matches: cumulative hidden after each layout change",
+    steps,
+  );
+  assert.equal(calls.length - offset, 6);
+  assert.equal((await send({ type: "brw-status" })).hidden, 6);
+  assert.deepEqual(steps, [3, 6]);
+  assert.deepEqual(early, ["loading", true, true]);
+  // Do not make the first result wait for a slow second request. Change
+  // the slot before publication: a result belongs to its video, not its node.
+  slow.delete(3);
+  await insert(card(53, 53, 583) + card(55, 55, 605) + card(3, 3, 33));
+  await until(() => slow.has(3));
+  await page.locator("#c55 h3 a").evaluate((a) => (a.href = "/video/av56"));
+  await visible(53, false);
+  await visible(55, true);
+  await visible(3, true);
+  assert.equal((await send({ type: "brw-status" })).hidden, 7);
+  await set({ lookup: false });
+  slow.get(3)();
+  await visible(53, true);
+  console.log(
+    "PASS bounded batch while waiting for a slow response; recycled slot remains visible",
   );
   console.log(
     "PASS offline lookup: privacy, dedup, thresholds, subzone, undo, recycling, opt-out, type filters, Cat chips",
