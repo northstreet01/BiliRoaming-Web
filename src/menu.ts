@@ -55,28 +55,51 @@ async function add(g: Group, value: string) {
     message(e instanceof Error ? e.message : "未保存，请刷新重试");
   }
 }
+let displayed = "";
+export function isOpen(button: HTMLElement) {
+  return anchor === button;
+}
+export function updateMenu(button: HTMLElement, c: Card, hint: string) {
+  if (anchor !== button) return;
+  const signature = JSON.stringify([c, hint]);
+  if (displayed === signature) return;
+  displayed = signature;
+  draw(button, c, hint);
+}
 function open(button: HTMLElement, c: Card) {
   if (anchor === button) {
     dismiss();
     return;
   }
   anchor = button;
+  displayed = "";
+  updateMenu(button, c, "");
+}
+function draw(button: HTMLElement, c: Card, hint: string) {
   menu.replaceChildren(
     tag("strong", "漫游屏蔽"),
-    tag("small", "仅在本机生效，不反馈给 B 站"),
+    tag(
+      "small",
+      "规则仅存本机" +
+        (c.level != null ? ` · UP 主 Lv${c.level}` : "") +
+        (hint ? ` · ${hint}` : ""),
+    ),
   );
-  for (const g of groups) {
-    const value = c[g.field];
-    if (!value) continue;
+  function option(g: Group, value: string, label: string) {
     const opt = tag("button");
     opt.type = "button";
-    opt.append(tag("span", g.label), tag("b", value));
+    opt.append(tag("span", label), tag("b", value));
     opt.title = value;
     opt.onclick = (e) => {
       e.stopPropagation();
       if (e.isTrusted) void add(g, value);
     };
     menu.append(opt);
+  }
+  for (const g of groups) {
+    const value = c[g.field];
+    if (value) option(g, value, g.label);
+    if (g.key === "zones" && c.subcategory) option(g, c.subcategory, "子分区");
   }
   menu.removeAttribute("style");
   if (button.getRootNode() instanceof ShadowRoot) {
@@ -123,7 +146,11 @@ window.addEventListener(
   { passive: true },
 );
 window.addEventListener("resize", dismiss);
-export function attach(el: HTMLElement, read: () => Card | undefined) {
+export function attach(
+  el: HTMLElement,
+  read: () => Card | undefined,
+  schedule: () => void,
+) {
   const target =
     el.querySelector<HTMLElement>(
       ".bili-video-card,.bili-live-card,.video-card",
@@ -136,7 +163,10 @@ export function attach(el: HTMLElement, read: () => Card | undefined) {
     e.stopPropagation();
     e.preventDefault();
     const c = read();
-    if (e.isTrusted && c) open(btn, c);
+    if (e.isTrusted && c) {
+      open(btn, c);
+      schedule();
+    }
   };
   target.classList.add("brw-host");
   target.append(btn);

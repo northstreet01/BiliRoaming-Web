@@ -1,9 +1,13 @@
+import { pageZone } from "./zones.ts";
+import { videoId, cardKind } from "./metadata.ts";
 import { duration, views, type Card } from "./filter.ts";
 
 // The two extensions share a host ID. A top bar alone is not a replacement homepage.
 const grid =
   ":is(.grid-adaptive,.grid-two-columns,.grid-one-column,.video-card-grid-container)";
 const slot = `${grid} > *`;
+const titleLink =
+  'h3 a:is([href*="/video/"],[href*="/bangumi/play/"],[href*="/read/cv"])';
 const tabs = ".home-tabs-inside";
 export function bewlyHome(root: ShadowRoot | null) {
   if (!root) return;
@@ -30,8 +34,7 @@ export function bewlyHome(root: ShadowRoot | null) {
         el.classList.contains("video-card-spacer")
       )
         continue;
-      if (el.querySelector('.video-card h3 a[href*="/video/"]'))
-        mounted.add(el);
+      if (el.querySelector(`.video-card ${titleLink}`)) mounted.add(el);
     }
   }
   return { name, recommended, mounted };
@@ -67,8 +70,29 @@ export function readBewly(el: HTMLElement): Card {
   const time =
     text(".video-card-cover-stats__item--duration") ??
     text('[class~="group/cover"] > [pos~="bottom-0"][pos~="right-0"]');
+  const href = card.querySelector<HTMLAnchorElement>(titleLink)?.href;
   return {
-    title: text('h3 a[href*="/video/"]'),
+    video: videoId(href),
+    kind:
+      cardKind(href) ??
+      (card.querySelector("[i-mingcute\\:movie-line]") ? "bangumi" : undefined),
+    vertical: card.querySelector("[i-mingcute\\:cellphone-2-line]")
+      ? true
+      : undefined,
+    // Cat priority 1 is args.rname. Priority 2 mixes tags with recommendation
+    // text, so only read the distinct legacy BewlyBewly reason badge.
+    ...pageZone(
+      card.dataset.rname?.trim() ||
+        text('a.video-card-meta__chip[data-meta-priority="1"]'),
+    ),
+    reason: text(
+      '[mt-2] > span[bg="$bew-theme-color-20"]:not(.video-card-meta__chip):not([data-meta-priority])',
+    ),
+    channel: card.dataset.tname?.trim() || undefined,
+    level: /^[0-6]$/.test(card.dataset.upLevel ?? "")
+      ? Number(card.dataset.upLevel)
+      : undefined,
+    title: text(titleLink)?.replace(/\s+/g, " "),
     author: author?.textContent?.trim() || undefined,
     uid,
     views: views(count ?? ""),

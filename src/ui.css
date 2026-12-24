@@ -528,3 +528,37 @@ body {
 .meter {
   grid-template-columns: 46px 1fr minmax(56px, max-content);
 }
+.zone-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.zone-head select {
+  width: 184px;
+  font-size: 13px;
+}
+.zones {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0 8px;
+}
+.zones button {
+  padding: 5px 11px;
+  border-radius: 9px;
+  color: #495571;
+  background: #f2f5fb;
+  font-size: 13px;
+}
+.zones button:is(:hover, :disabled) {
+  background: #fff0f5;
+  color: #ca305f;
+  opacity: 1;
+}
+.zones button:disabled::before {
+  content: "✓ ";
+}
+.side {
+  align-content: start;
+}

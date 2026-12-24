@@ -1,0 +1,204 @@
+import { chromium } from "playwright-core";
+import { resolve } from "node:path";
+import assert from "node:assert/strict";
+const dir = resolve("dist");
+const ctx = await chromium.launchPersistentContext("", {
+  channel: "chromium",
+  headless: true,
+  executablePath: process.env.BRW_CHROMIUM || undefined,
+  args: [`--disable-extensions-except=${dir}`, `--load-extension=${dir}`],
+});
+try {
+  const page = await ctx.newPage();
+  await page.goto("chrome://extensions/");
+  const id = await page
+    .locator("extensions-item")
+    .filter({ hasText: "BiliRoaming" })
+    .getAttribute("id");
+  const ui = await ctx.newPage();
+  await ui.goto(`chrome-extension://${id}/options.html`);
+  const set = (delta) =>
+    ui.evaluate((values) => chrome.storage.local.set(values), delta);
+  ctx.setDefaultTimeout(6000);
+  const card = (i, aid, uid) =>
+    `<div id="c${i}" class="feed-card"><div class="bili-video-card"><h3 class="bili-video-card__info--tit"><a href="/video/av${aid}?not=sent">样本 ${i}</a></h3><a href="https://space.bilibili.com/${uid}">作者</a></div></div>`;
+  const root = "https://www.bilibili.com/";
+  const api = "https://api.bilibili.com/x/web-interface/";
+  const calls = [];
+  await ctx.addCookies([
+    { name: "fixture", value: "test", domain: ".bilibili.com", path: "/" },
+  ]);
+  const response = (route, data) =>
+    route.fulfill({
+      json: { code: 0, data },
+      headers: { "Access-Control-Allow-Origin": "https://www.bilibili.com" },
+    });
+  const slow = new Map();
+  await ctx.route("**/*", async (route) => {
+    const req = route.request(),
+      url = req.url();
+    if (url === root)
+      return route.fulfill({
+        contentType: "text/html;charset=utf-8",
+        body: `<style>.feed-card{height:96px;display:block}h3{padding-left:150px}</style><div class="container">${card(1, 1, 11) + card(2, 1, 11) + card(3, 2, 22)}</div>`,
+      });
+    const headers = await req.allHeaders();
+    calls.push([url, headers.cookie, headers.referer]);
+    if (!url.startsWith(api)) return route.abort();
+    const params = new URL(url).searchParams;
+    const aid = Number(params.get("aid"));
+    if (params.has("mid"))
+      return response(route, {
+        card: { mid: params.get("mid"), level_info: { current_level: 2 } },
+      });
+    if (aid === 3 || aid === 5)
+      await new Promise((resolve) => slow.set(aid, resolve));
+    return response(route, {
+      View: {
+        aid,
+        owner: { mid: aid * 11 },
+        tid_v2: aid % 2 ? 2071 : 2084,
+        dimension: { width: 1920, height: 1080, rotate: 0 },
+      },
+      Card: {
+        card: {
+          mid: aid * 11,
+          level_info: { current_level: aid === 2 ? 2 : 6 },
+        },
+      },
+    });
+  });
+  const visible = (i, yes) =>
+    page.locator("#c" + i).waitFor({ state: yes ? "visible" : "hidden" });
+  const until = async (f) => {
+    for (let i = 0; i < 100; i++) {
+      if (f()) return;
+      await page.waitForTimeout(60);
+    }
+    throw Error("fixture timed out: " + JSON.stringify(calls));
+  };
+  const clickLookup = async () => {
+    await ui.getByRole("switch", { name: "公开数据补全" }).click();
+    await page.bringToFront();
+  };
+  const insert = (html) =>
+    page
+      .locator(".container")
+      .evaluate((e, h) => e.insertAdjacentHTML("beforeend", h), html);
+  await page.goto(root);
+  await page.bringToFront();
+  await page.locator(".brw-bar").waitFor();
+  await ui.locator(".tabs button").filter({ hasText: "分区" }).click();
+  await ui.locator(".zones button").getByText("游戏", { exact: true }).click();
+  await ui.locator("li span").getByText("游戏", { exact: true }).waitFor();
+  await ui.screenshot({
+    path: "output/playwright/zones.png",
+    fullPage: true,
+    timeout: 25000,
+  });
+  await page.bringToFront();
+  await page.waitForTimeout(300);
+  assert.equal(calls.length, 0);
+  await clickLookup();
+  await visible(1, false);
+  await visible(2, false);
+  await visible(3, true);
+  await until(() => calls.length === 2);
+  await page.waitForTimeout(200);
+  assert.deepEqual(
+    calls.map((x) => x[0]),
+    [api + "view/detail?aid=1", api + "view/detail?aid=2"],
+  );
+  await set({ zones: "", minLevel: 4 });
+  await visible(1, true);
+  await visible(3, false);
+  await set({ minLevel: 0 });
+  await visible(3, true);
+  await page.locator("#c1").hover();
+  await page.locator("#c1 .brw-more").click();
+  await page.locator(".brw-menu").getByText("子分区", { exact: true }).click();
+  await visible(1, false);
+  await visible(2, false);
+  await page.locator(".brw-toast button").click();
+  await visible(2, true);
+  assert.equal(calls.length, 2);
+  await set({ zones: "射击" });
+  await insert(card(4, 3, 33));
+  await until(() => slow.has(3));
+  await page.locator("#c4 h3 a").evaluate((a) => (a.href = "/video/av4"));
+  await page
+    .locator('#c4 a[href*="space."]')
+    .evaluate((a) => (a.href = "https://space.bilibili.com/44"));
+  await page.waitForTimeout(100);
+  slow.get(3)();
+  await until(() => calls.some(([u]) => u.endsWith("aid=4")));
+  await page.waitForTimeout(180);
+  await visible(4, true);
+  await insert(card(5, 5, 55));
+  await until(() => slow.has(5));
+  await clickLookup();
+  await visible(1, true);
+  slow.get(5)();
+  await page.waitForTimeout(250);
+  await visible(5, true);
+  await set({ zones: "", minLevel: 4 });
+  await page
+    .locator("#c3,#c4,#c5")
+    .evaluateAll((els) => els.forEach((el) => el.remove()));
+  await clickLookup();
+  await visible(1, false);
+  await visible(2, false);
+  await page.waitForTimeout(860);
+  assert.equal(calls.filter(([url]) => url === api + "card?mid=11").length, 1);
+  assert.ok(
+    calls.every(
+      ([url, cookie, referer]) => url.startsWith(api) && !cookie && !referer,
+    ),
+  );
+  await set({
+    lookup: false,
+    minLevel: 0,
+    bangumi: true,
+    article: true,
+    vertical: true,
+    zones: "舞蹈",
+  });
+  await insert(
+    card(6, 6, 66).replace("/video/av6", "/read/cv6") +
+      card(7, 7, 77).replace("/video/av7", "/bangumi/play/ep7"),
+  );
+  await visible(6, false);
+  await visible(7, false);
+  await page.evaluate(() => {
+    const host = document.createElement("div");
+    host.id = "bewly";
+    const shadow = host.attachShadow({ mode: "open" });
+    document.body.append(host);
+    const slot = (n, badge) =>
+      `<div id="c${n}"><div class="video-card"><h3><a href="/video/av${n}">视频</a></h3>${badge}</div></div>`;
+    shadow.innerHTML = `<div id="bewly-wrapper"><main><div class="home-tabs-inside"><button class="tab-activated">个性推荐</button></div><div class="grid-adaptive video-card-grid-container">${slot(8, '<a class="video-card-meta__chip" data-meta-priority="1">舞蹈</a>') + slot(9, '<a class="video-card-meta__chip" data-meta-priority="2">舞蹈</a>') + slot(10, "<div i-mingcute:cellphone-2-line></div>")}</div></main></div>`;
+  });
+  await visible(8, false);
+  await visible(9, true);
+  await visible(10, false);
+  await page
+    .locator("#c9 h3 a")
+    .evaluate((a) => (a.textContent = "射击   样本"));
+  await set({ titles: "射击 样本" });
+  await visible(9, false);
+  await page
+    .locator("#c9 .video-card")
+    .evaluate((el) => (el.dataset.rname = "游戏"));
+  await set({ titles: "", zones: "应试教育", lookup: true, vertical: false });
+  await visible(9, true);
+  await page.waitForTimeout(950);
+  assert.ok(!calls.some(([url]) => url.endsWith("aid=9")));
+  await set({ zones: "射击游戏" });
+  await visible(9, false);
+  assert.equal(calls.filter(([url]) => url.endsWith("aid=9")).length, 1);
+  console.log(
+    "PASS offline lookup: privacy, dedup, thresholds, subzone, undo, recycling, opt-out, type filters, Cat chips",
+  );
+} finally {
+  await ctx.close();
+}

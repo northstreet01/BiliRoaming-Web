@@ -14,6 +14,7 @@ export function emptyReport(
   return {
     state,
     environment: "",
+    lookup: "",
     refill: "idle" as RefillState,
     scanned: 0,
     matched: 0,
@@ -31,6 +32,8 @@ export function coverage(report: Report, s: Settings, cards: Card[]) {
     ["views", "播放量", !!s.minViews],
     ["seconds", "时长", !!(s.minSeconds || s.maxSeconds)],
     ["level", "等级", !!s.minLevel],
+    ["subcategory", "子分区", false],
+    ["vertical", "横竖屏", s.vertical],
     ...groups.map(
       (g) =>
         [g.field, g.label, !!s[g.key].trim()] as [keyof Card, string, boolean],
@@ -40,11 +43,13 @@ export function coverage(report: Report, s: Settings, cards: Card[]) {
     const eligible = [
       "views",
       "seconds",
+      "vertical",
       "level",
       "category",
+      "subcategory",
       "channel",
     ].includes(field)
-      ? cards.filter((c) => !c.ad && !c.live)
+      ? cards.filter((c) => !c.ad && !c.live && !c.kind)
       : cards;
     const count = eligible.filter((c) => c[field] != null).length;
     report.totals[label] = eligible.length;

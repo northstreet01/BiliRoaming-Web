@@ -3,7 +3,7 @@ import { chromium } from "playwright-core";
 import { resolve } from "node:path";
 import assert from "node:assert/strict";
 import { mkdir, readFile } from "node:fs/promises";
-const peer = process.argv.slice(2).find((v) => v !== "--refill");
+const peer = process.argv.slice(2).find((v) => !v.startsWith("--"));
 const dir = [resolve("dist"), ...(peer ? [resolve(peer)] : [])].join(",");
 const manifest = peer
   ? JSON.parse(await readFile(resolve(peer, "manifest.json"), "utf8"))
@@ -126,12 +126,58 @@ async function run() {
     )
     .filter({ has: page.locator('a[href*="space.bilibili.com/"]') })
     .first();
+  const checking = process.argv.includes("--lookup");
+  if (checking) {
+    await ui.getByRole("switch", { name: "公开数据补全" }).click();
+    await ui
+      .locator('[aria-label="公开数据补全"][aria-checked=true]')
+      .waitFor();
+    await page.bringToFront();
+  }
   const original = await card.elementHandle();
   await card.hover();
   await card.locator(".brw-more").click();
   const menu = page.locator(".brw-menu");
   await menu.waitFor();
   await mkdir("output/playwright", { recursive: true });
+  if (checking) {
+    const zone = menu.getByText("分区", { exact: true });
+    try {
+      await zone.waitFor();
+    } catch (e) {
+      console.log("lookup status", await report());
+      throw e;
+    }
+    const recognized = await report();
+    console.log("identified", recognized.fields);
+    assert.ok(recognized.fields.分区 && recognized.fields.等级);
+    await menu.screenshot({ path: shot("lookup") });
+    await zone.click();
+    await original.waitForElementState("hidden");
+    const blocked = await report();
+    console.log("zone filter", blocked.reasons, blocked.hidden);
+    assert.ok(blocked.reasons.分区 && blocked.hidden === blocked.matched);
+    await page.locator(".brw-toast button").click();
+    await original.waitForElementState("visible");
+    assert.ok(!(await report()).reasons.分区);
+    await ui.getByLabel("UP 主最低等级").selectOption("6");
+    await page.bringToFront();
+    await page.waitForTimeout(4700);
+    const level = await report();
+    console.log(
+      "level filter",
+      level.fields.等级,
+      level.reasons,
+      level.hidden,
+      level.lookup,
+    );
+    assert.ok(level.fields.等级 > recognized.fields.等级);
+    assert.equal(level.hidden, level.matched);
+    assert.ok(!level.lookup.includes("停止"));
+    await ui.getByRole("switch", { name: "公开数据补全" }).click();
+    console.log("PASS live lookup & undo", ctx.browser().version());
+    return;
+  }
   if (peer) await page.screenshot({ path: shot("home") });
   await menu.screenshot({ path: shot("menu") });
   console.log(

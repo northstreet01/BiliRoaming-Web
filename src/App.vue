@@ -8,6 +8,7 @@ import {
   type Group,
 } from "./filter.ts";
 import { load, save, edit } from "./storage.ts";
+import { zoneGroups } from "./zones.ts";
 import { refillLabels } from "./refill.ts";
 import { emptyReport, status } from "./report.ts";
 const popup = location.pathname === "/popup.html";
@@ -22,6 +23,12 @@ const modes = [
   ["enhanced", "原版增强"],
   ["custom", "自定义网格"],
 ] as const;
+const kinds = [
+  ["live", "屏蔽直播"],
+  ["article", "屏蔽专栏"],
+  ["bangumi", "屏蔽番剧影视"],
+  ["vertical", "屏蔽竖屏视频"],
+] as const;
 const limits = [
   ["minViews", "最低播放量", "次"],
   ["minSeconds", "最短时长", "秒"],
@@ -30,6 +37,7 @@ const limits = [
 const group = ref<Group>(groups[0]),
   draft = ref(""),
   editing = ref<string>(),
+  lookupSwitch = ref<HTMLButtonElement>(),
   input = ref<HTMLInputElement>();
 const items = computed(() => lines(s.value[group.value.key]));
 const total = computed(() =>
@@ -126,6 +134,16 @@ function select(g: Group) {
   draft.value = "";
   error.value = "";
   input.value?.focus();
+}
+async function pickZone(name: string) {
+  if (!name) return;
+  if (editing.value) {
+    draft.value = name;
+    input.value?.focus();
+    return;
+  }
+  const zone = groups.find((g) => g.key === "zones")!;
+  await action(() => edit(zone, name), `已屏蔽分区 · ${name}`);
 }
 async function add() {
   if (!draft.value.trim()) return;
@@ -231,7 +249,15 @@ function options() {
         </div>
         <div
           class="meter"
-          v-for="name in ['播放量', '时长', '分区', '等级']"
+          v-for="name in [
+            '播放量',
+            '时长',
+            '分区',
+            ...(s.zones.trim() ? ['子分区'] : []),
+            '等级',
+            '频道',
+            ...(s.vertical ? ['横竖屏'] : []),
+          ]"
           :key="name"
         >
           <span>{{ name }}</span><i
@@ -244,6 +270,34 @@ function options() {
             ></em></i
           ><span>{{ report.fields[name] }} / {{ report.totals[name] }}</span>
         </div>
+        <div class="result" v-if="report.lookup">
+          <span>{{ report.lookup }}</span>
+          <button
+            v-if="report.lookup === '本轮识别已达上限'"
+            class="link"
+            @click="query('brw-lookup')"
+          >
+            继续识别
+          </button>
+        </div>
+        <p
+          v-if="
+            s.enabled &&
+            !s.lookup &&
+            (s.zones.trim() || s.minLevel || s.vertical)
+          "
+        >
+          仅使用页面字段。可在设置开启「公开数据补全」。
+        </p>
+        <p
+          v-if="
+            s.lookup &&
+            s.enabled &&
+            (s.zones.trim() || s.minLevel || s.vertical)
+          "
+        >
+          仅补全屏内视频，统计包含屏外已加载卡片。
+        </p>
         <p class="hint" v-if="report.missing.length">
           {{ report.missing.join("、") }}，缺失的卡片跳过对应条件。
         </p>
@@ -317,12 +371,13 @@ function options() {
                 @click="change({ ads: !s.ads })"
               ></button>
             </div>
-            <div class="switchRow">
-              屏蔽直播<button
+            <div v-for="[key, label] in kinds" :key="key" class="switchRow">
+              {{ label
+              }}<button
                 role="switch"
-                aria-label="屏蔽直播"
-                :aria-checked="s.live"
-                @click="change({ live: !s.live })"
+                :aria-label="label"
+                :aria-checked="s[key]"
+                @click="change({ [key]: !s[key] })"
               ></button>
             </div>
           </section>
@@ -348,7 +403,27 @@ function options() {
                 <option v-for="n in [3, 4, 5, 6, 7]" :key="n">{{ n }}</option>
               </select></label
             >
-            <p>仅对能读到等级的卡片生效。点浏览器扩展图标查看实际识别数。</p>
+            <div class="line"></div>
+            <div class="switchRow">
+              公开数据补全<button
+                ref="lookupSwitch"
+                role="switch"
+                aria-label="公开数据补全"
+                :aria-checked="s.lookup"
+                @click="change({ lookup: !s.lookup })"
+              ></button>
+            </div>
+            <p>
+              开启后，按分区、等级或竖屏规则查询屏内视频；点卡片「•••」也会查询缺失的分区或子分区。只向
+              B 站发送视频 ID 或 UP 主 UID，不带 Cookie，不发送规则。每轮最多 48
+              次。
+            </p>
+            <p
+              v-if="!s.lookup && (s.minLevel || s.zones.trim() || s.vertical)"
+              class="hint"
+            >
+              补全未开启。首页通常不提供分区、等级和横竖屏信息，缺失时会跳过这些条件。
+            </p>
           </section>
         </div>
         <section class="rules">
@@ -404,11 +479,59 @@ function options() {
               ></button>
             </div>
           </div>
-          <p
-            v-if="group.key === 'zones' || group.key === 'channels'"
-            class="hint"
-          >
-            首页可能不提供{{ group.label }}。识别为 0 时，这组规则不会生效。
+          <template v-if="group.key === 'zones'">
+            <div class="zone-head">
+              <strong>一级分区</strong>
+              <select
+                aria-label="选择子分区"
+                @change="
+                  pickZone(($event.target as HTMLSelectElement).value);
+                  ($event.target as HTMLSelectElement).value = '';
+                "
+              >
+                <option value="">选择子分区…</option>
+                <optgroup
+                  v-for="zone in zoneGroups"
+                  :label="zone.name"
+                  :key="zone.name"
+                >
+                  <option
+                    v-for="child in zone.children"
+                    :key="child"
+                    :disabled="items.includes(child)"
+                  >
+                    {{ child }}
+                  </option>
+                </optgroup>
+              </select>
+            </div>
+            <div class="zones">
+              <button
+                v-for="zone in zoneGroups"
+                :key="zone.name"
+                :disabled="items.includes(zone.name)"
+                @click="pickZone(zone.name)"
+              >
+                {{ zone.name }}
+              </button>
+            </div>
+            <p>
+              {{
+                editing ? "点击填入，保存后生效。" : "点选直接添加。"
+              }}关键词同时匹配一级和子分区名称，例如「游戏」或「射击游戏」。
+            </p>
+            <p v-if="!s.lookup" class="hint">
+              首页通常不提供分区。<button
+                class="link"
+                @click="lookupSwitch?.focus()"
+              >
+                查看公开数据补全开关 →
+              </button>
+            </p>
+          </template>
+          <p v-if="group.key === 'channels'" class="hint">
+            只匹配页面明确提供的频道，不使用视频标签或子分区代替。弹窗中频道识别为
+            0 时不会生效。
           </p>
           <ul v-if="items.length">
             <li v-for="v in items" :key="v">
@@ -416,7 +539,7 @@ function options() {
               ><button @click="remove(v)">删除</button>
             </li>
           </ul>
-          <div v-else class="empty">
+          <div v-else-if="group.key !== 'zones'" class="empty">
             <svg viewBox="0 0 120 88">
               <ellipse cx="60" cy="77" rx="40" ry="5" fill="#eef0f8" />
               <rect

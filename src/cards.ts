@@ -1,3 +1,5 @@
+import { pageZone } from "./zones.ts";
+import { videoId, cardKind } from "./metadata.ts";
 import { duration, views, type Card } from "./filter.ts";
 export const cells =
   ".feed-card,.bili-feed-card,.bili-video-card,.bili-live-card,.floor-single-card";
@@ -71,7 +73,10 @@ export function extract(el: HTMLElement): Card {
     field(
       ".bili-video-card__stats--item:first-child .bili-video-card__stats--text, .bili-video-card__stats--text",
     );
+  const href = link(".bili-video-card__info--tit a[href]")?.href;
   return {
+    video: videoId(href),
+    kind: cardKind(href),
     title:
       field(".bili-video-card__info--tit a") ||
       field(".bili-video-card__info--tit"),
@@ -80,12 +85,13 @@ export function extract(el: HTMLElement): Card {
       author?.hostname === "space.bilibili.com"
         ? author.pathname.match(/^\/([1-9]\d*)(?:\/|$)/)?.[1]
         : undefined,
-    category:
+    ...pageZone(
       attr("data-rname") ||
-      attr("data-category-name") ||
-      field(
-        '.bili-video-card__info--category,.bili-video-card__info--zone,a[href*="/v/"][class*="category"]',
-      ),
+        attr("data-category-name") ||
+        field(
+          '.bili-video-card__info--category,.bili-video-card__info--zone,a[href*="/v/"][class*="category"]',
+        ),
+    ),
     channel: attr("data-tname") || field(".bili-video-card__info--channel"),
     reason: field(
       ".bili-video-card__info--icon-text, .bili-video-card__info--reason",

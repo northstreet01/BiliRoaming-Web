@@ -4,8 +4,11 @@ export const defaults = {
   enabled: true,
   ads: true,
   live: false,
+  vertical: false,
+  article: false,
+  bangumi: false,
   minViews: 0,
-
+  lookup: false,
   minLevel: 0,
   minSeconds: 0,
   maxSeconds: 0,
@@ -21,6 +24,8 @@ export const defaults = {
 };
 export type Settings = typeof defaults;
 export type Card = {
+  video?: string;
+  subcategory?: string;
   views?: number;
   seconds?: number;
   level?: number;
@@ -32,6 +37,8 @@ export type Card = {
   reason?: string;
   ad?: boolean;
   live?: boolean;
+  vertical?: boolean;
+  kind?: "article" | "bangumi";
 };
 export const lines = (s: string) => [
   ...new Set(
@@ -115,6 +122,9 @@ export function compile(s: Settings) {
     const exact = g.field === "uid" ? new Set(terms) : null;
     return (c: Card) => {
       const v = c[g.field];
+      const child = c.subcategory;
+      if (g.key === "zones" && child && terms.some((t) => child.includes(t)))
+        return g.label;
       return v &&
         (exact
           ? exact.has(v)
@@ -130,7 +140,10 @@ export function compile(s: Settings) {
     if (s.ads && c.ad) return "推广";
     if (!s.enabled) return "";
     if (c.live && s.live) return "直播";
-    if (!c.live && !c.ad) {
+    if (c.kind === "article" && s.article) return "专栏";
+    if (c.kind === "bangumi" && s.bangumi) return "番剧影视";
+    if (!c.live && !c.ad && !c.kind) {
+      if (c.vertical && s.vertical) return "竖屏";
       if (c.views != null && c.views < s.minViews) return "播放量";
       if (
         c.seconds != null &&

@@ -1,9 +1,19 @@
+import { createLookup } from "./lookup.ts";
 import { createRefill, refillLabels } from "./refill.ts";
 import { compile, defaults, type Card } from "./filter.ts";
 import { bewlyHome, bewlyChanged, readBewly, styleBewly } from "./bewly.ts";
 import { load } from "./storage.ts";
 import { cells, discover, extract, outer } from "./cards.ts";
-import { attach, detach, tag, cleanup, dismiss, invalidate } from "./menu.ts";
+import {
+  attach,
+  detach,
+  tag,
+  cleanup,
+  dismiss,
+  invalidate,
+  isOpen,
+  updateMenu,
+} from "./menu.ts";
 import { coverage, emptyReport, status } from "./report.ts";
 let settings = { ...defaults },
   decide = compile(settings),
@@ -12,6 +22,8 @@ let revealed = false,
   frame = 0,
   serial = 0;
 const refill = createRefill(schedule);
+const lookup = createLookup(schedule);
+const raw = new Map<HTMLElement, Card>();
 const cards = new Map<HTMLElement, Card>();
 const buttons = new Map<HTMLElement, HTMLButtonElement>();
 const grids = new Set<HTMLElement>();
@@ -59,6 +71,7 @@ function clearCard(el: HTMLElement) {
   if (btn) detach(btn);
   buttons.delete(el);
   cards.delete(el);
+  raw.delete(el);
 }
 let shadow: ShadowRoot | null = null;
 let retry = 0;
@@ -75,6 +88,7 @@ function setShadow(next: ShadowRoot | null) {
   shadow?.addEventListener("scroll", dismiss, true);
 }
 function reset() {
+  lookup.reset();
   clearTimeout(scrollTimer);
   refill.reset();
   shadowObserver.disconnect();
@@ -113,16 +127,24 @@ function render() {
         if (cards.has(el)) clearCard(el);
         continue;
       }
-      const old = cards.get(el),
+      const old = raw.get(el),
         btn = buttons.get(el);
       if (
         btn &&
         old &&
-        (old.uid !== c.uid || old.title !== c.title || old.author !== c.author)
+        (old.video !== c.video ||
+          old.uid !== c.uid ||
+          old.title !== c.title ||
+          old.author !== c.author)
       )
         invalidate(btn);
-      cards.set(el, c);
+      raw.set(el, c);
     }
+    const base = raw.get(el)!;
+    cards.set(
+      el,
+      settings.lookup && settings.enabled ? lookup.project(base) : base,
+    );
     if (el.parentElement) roots.add(el.parentElement);
   }
   dirty.clear();
@@ -142,6 +164,7 @@ function render() {
       root.style.setProperty("--brw-cols", String(settings.columns));
     }
   if (!cards.size) {
+    lookup.pause();
     refill.reset();
     report = emptyReport(bewly && !bewly.recommended ? "otherTab" : "empty");
     report.environment = bewly?.name ?? "";
@@ -153,6 +176,7 @@ function render() {
   result.scanned = cards.size;
   result.revealed = revealed;
   const matched: HTMLElement[] = [];
+  let opened: { btn: HTMLElement; card: Card } | undefined;
   for (const [el, c] of cards) {
     const reason = decide(c);
     el.classList.toggle("brw-filtered", !!reason && !revealed);
@@ -170,8 +194,12 @@ function render() {
     }
     if (!btn || !el.contains(btn)) {
       if (btn) detach(btn);
-      btn = attach(el, () => cards.get(el));
+      btn = attach(el, () => cards.get(el), schedule);
       buttons.set(el, btn);
+    }
+    if (isOpen(btn)) {
+      if (reason && !revealed) dismiss();
+      else opened = { btn, card: c };
     }
     btn.parentElement?.classList.add("brw-host");
     const mark = revealed && reason;
@@ -187,6 +215,23 @@ function render() {
         (el.classList.contains("brw-measure") &&
           getComputedStyle(el).visibility === "hidden"),
     ).length;
+  const target = opened?.card;
+  const menuVideo =
+    target && !target.subcategory && !target.ad && !target.live && !target.kind
+      ? target.video
+      : undefined;
+  const zoneField = target?.category ? "子分区" : "分区";
+  result.lookup = lookup.update(cards, settings, menuVideo);
+  if (opened)
+    updateMenu(
+      opened.btn,
+      opened.card,
+      !menuVideo
+        ? ""
+        : !settings.lookup
+          ? `${zoneField}补全未开启`
+          : lookup.menuHint(menuVideo, result.lookup, zoneField),
+    );
   coverage(result, settings, [...cards.values()]);
   result.refill = refill.update(
     cards,
@@ -214,7 +259,7 @@ function render() {
     warning,
     revealed || result.hidden < result.matched
       ? status(result)
-      : refillLabels[result.refill] || miss,
+      : refillLabels[result.refill] || result.lookup || miss,
   );
   warning.hidden = !warning.textContent;
   toggle.hidden = !revealed && !result.matched;
@@ -291,6 +336,12 @@ function watch() {
           "class",
           "href",
           "data-active",
+          "data-meta-priority",
+          "i-mingcute:cellphone-2-line",
+          "i-mingcute:movie-line",
+          "data-rname",
+          "data-tname",
+          "data-up-level",
           "hidden",
           "aria-hidden",
         ],
@@ -334,6 +385,7 @@ async function refresh() {
     if (token !== serial) return;
     const changed = settings.mode !== next.mode;
     refill.reset();
+    if (!next.lookup || !next.enabled) lookup.reset();
     settings = next;
     decide = compile(settings);
     if (changed || report.state !== "ready") navigate();
@@ -349,12 +401,16 @@ async function refresh() {
   }
 }
 chrome.runtime.onMessage.addListener((m, _, respond) => {
-  if (!["brw-status", "brw-reveal", "brw-refill"].includes(m?.type)) return;
+  if (
+    !["brw-status", "brw-reveal", "brw-refill", "brw-lookup"].includes(m?.type)
+  )
+    return;
   if (
     report.state === "ready" ||
     report.state === "empty" ||
     report.state === "otherTab"
   ) {
+    if (m.type === "brw-lookup") lookup.more();
     if (m.type === "brw-refill") refill.reset();
     if (m.type === "brw-reveal" && report.state === "ready")
       revealed = !revealed;
@@ -366,18 +422,26 @@ chrome.storage.onChanged.addListener((_, area) => {
   if (area === "local") void refresh();
 });
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) refill.pause();
-  else if (home() && settings.mode !== "original") schedule();
+  if (document.hidden) {
+    refill.pause();
+    lookup.pause();
+  } else if (home() && settings.mode !== "original") schedule();
 });
 let scrollTimer = 0;
 function afterScroll(event: Event) {
-  if (!event.isTrusted || !report.hidden || !settings.enabled) return;
+  if (
+    !event.isTrusted ||
+    (!report.hidden && !settings.lookup) ||
+    !settings.enabled
+  )
+    return;
   clearTimeout(scrollTimer);
   scrollTimer = window.setTimeout(schedule, 200);
 }
 window.addEventListener("scroll", afterScroll);
 window.addEventListener("resize", afterScroll);
 window.addEventListener("popstate", navigate);
+window.addEventListener("pagehide", () => lookup.reset());
 window.addEventListener("pageshow", (e) => {
   if (e.persisted) void refresh();
 });
