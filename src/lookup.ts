@@ -4,6 +4,46 @@ import { fetchInfo, Refused, type Info } from "./metadata.ts";
 
 const LIMIT = 48,
   INTERVAL = 750;
+// Only share explicit, consistent badges within the current DOM snapshot.
+// Recompute on slot reuse even when public lookups are disabled.
+export function pageLevels(cards: Iterable<Card>) {
+  const levels = new Map<string, number | undefined>();
+  for (const { uid, level, kind, ad, live } of cards) {
+    if (!uid || level == null || kind || ad || live) continue;
+    if (!levels.has(uid)) levels.set(uid, level);
+    else if (levels.get(uid) !== level) levels.set(uid, undefined);
+  }
+  return levels;
+}
+
+function position(el: HTMLElement) {
+  const r = el.getBoundingClientRect();
+  const clip = el
+    .closest("[data-overlayscrollbars-viewport]")
+    ?.getBoundingClientRect();
+  const top = Math.max(0, clip?.top ?? 0),
+    bottom = Math.min(innerHeight, clip?.bottom ?? innerHeight);
+  const left = Math.max(0, clip?.left ?? 0),
+    right = Math.min(innerWidth, clip?.right ?? innerWidth);
+  if (
+    !r.width ||
+    !r.height ||
+    r.right <= left ||
+    r.left >= right ||
+    r.bottom <= top ||
+    r.top >= bottom ||
+    !el.checkVisibility({ visibilityProperty: true })
+  )
+    return;
+  return {
+    partial: Number(
+      r.top < top || r.bottom > bottom || r.left < left || r.right > right,
+    ),
+    top: r.top,
+    left: r.left,
+  };
+}
+
 // The cache belongs to the content script, not storage. Never retain a DOM
 // reference across an await: a virtual slot may already show another video.
 export function createLookup(schedule: () => void) {
@@ -111,6 +151,14 @@ export function createLookup(schedule: () => void) {
     const zones = !!s.zones.trim();
     const queue = new Set<string>();
     if (menu && !videos.has(menu)) queue.add(menu);
+    const pending: {
+      key: string;
+      uid?: string;
+      partial: number;
+      top: number;
+      left: number;
+    }[] = [];
+    const withDetails = new Set<string>();
     const uidRule = list && !!s.block.trim();
     const timeRule = list && !!(s.minSeconds || s.maxSeconds);
     if (zones || s.minLevel || s.vertical || uidRule || timeRule)
@@ -135,22 +183,33 @@ export function createLookup(schedule: () => void) {
         const needLevel =
           s.minLevel && c.level == null && (!c.uid || !levels.has(c.uid));
         if (!detail && !needLevel) continue;
-        const r = el.getBoundingClientRect();
-        if (!r.width || !r.height || r.bottom <= 0 || r.top >= innerHeight)
-          continue;
+        const pos = position(el);
+        if (!pos) continue;
         if (detail || !c.uid) {
-          if (!videos.has(c.video)) queue.add(c.video);
-        } else queue.add(`up:${c.uid}`);
+          if (videos.has(c.video)) continue;
+          if (c.uid) withDetails.add(c.uid);
+          pending.push({ key: c.video, ...pos });
+        } else pending.push({ key: `up:${c.uid}`, uid: c.uid, ...pos });
       }
-    if (running && !queue.has(running.key)) pause();
+    pending.sort(
+      (a, b) => a.partial - b.partial || a.top - b.top || a.left - b.left,
+    );
+    // If another visible video already needs details, try its embedded
+    // profile first. Missing levels fall back to the UID on the next pass.
+    for (const { key, uid } of pending)
+      if (!uid || !withDetails.has(uid)) queue.add(key);
+    // Scrolling may change priority, but should not discard a paid-for
+    // response. A result is cached by ID only, never assigned to an old slot.
+    if (running) {
+      queue.add(running.key);
+      return `正在补全 · 待查 ${queue.size}`;
+    }
     const key = queue.values().next().value;
     if (!key) return failures ? `本页 ${failures} 次补全失败` : "";
-    if (!running) {
-      if (spent >= LIMIT) return "本轮识别已达上限";
-      const delay = next - performance.now();
-      if (delay > 0) timer = window.setTimeout(schedule, Math.ceil(delay));
-      else void start(key);
-    }
+    if (spent >= LIMIT) return "本轮识别已达上限";
+    const delay = next - performance.now();
+    if (delay > 0) timer = window.setTimeout(schedule, Math.ceil(delay));
+    else void start(key);
     return `正在补全 · 待查 ${queue.size}`;
   }
   function more() {

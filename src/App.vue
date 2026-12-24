@@ -260,13 +260,16 @@ function options() {
           <div>
             <b>{{ report.hidden }}</b>实际隐藏
           </div>
+          <div title="当前列表中未被扩展隐藏的普通视频，含屏外已加载项">
+            <b>{{ report.kept }}</b>保留视频
+          </div>
         </div>
       </section>
       <template v-if="report.state === 'ready'">
         <div class="result" v-if="report.refill && report.refill !== 'idle'">
           <span>{{ refillLabels[report.refill] }}</span>
           <button
-            v-if="report.refill !== 'loading'"
+            v-if="report.refill === 'stalled' || report.refill === 'limit'"
             class="link"
             @click="query('brw-refill')"
           >
@@ -394,7 +397,9 @@ function options() {
       <section class="scope-panel">
         <div>
           <h2>页面联动</h2>
-          <p>共享首页规则。仅过滤列表，不更改播放器或自动连播。</p>
+          <p>
+            共享首页规则。综合热门和相关推荐会尝试追加，不更改播放器或自动连播。
+          </p>
         </div>
         <div v-for="[key, label] in scopes" :key="key" class="switchRow">
           {{ label

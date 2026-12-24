@@ -1,5 +1,5 @@
 import { lists, pageType, readList } from "./pages.ts";
-import { createLookup } from "./lookup.ts";
+import { createLookup, pageLevels } from "./lookup.ts";
 import { createRefill, refillLabels } from "./refill.ts";
 import { compile, defaults, type Card } from "./filter.ts";
 import { bewlyHome, bewlyChanged, readBewly, styleBewly } from "./bewly.ts";
@@ -59,6 +59,7 @@ expand.onclick = () => {
 };
 toggle.onclick = () => {
   revealed = !revealed;
+  refill.reset();
   schedule();
 };
 function clearGrid(el: HTMLElement) {
@@ -148,12 +149,20 @@ function render() {
         invalidate(btn);
       raw.set(el, c);
     }
-    const base = raw.get(el)!;
+    if (el.parentElement) roots.add(el.parentElement);
+  }
+  const badges = pageLevels(raw.values());
+  for (const [el, base] of raw) {
+    const badge =
+      base.uid && !base.kind && !base.live && !base.ad
+        ? badges.get(base.uid)
+        : undefined;
+    const local =
+      base.level == null && badge != null ? { ...base, level: badge } : base;
     cards.set(
       el,
-      settings.lookup && settings.enabled ? lookup.project(base) : base,
+      settings.lookup && settings.enabled ? lookup.project(local) : local,
     );
-    if (el.parentElement) roots.add(el.parentElement);
   }
   dirty.clear();
   const custom = !list && !bewly && settings.mode === "custom";
@@ -173,7 +182,8 @@ function render() {
     }
   if (!cards.size) {
     lookup.pause();
-    refill.reset();
+    if (bewly && !bewly.recommended) refill.reset();
+    else refill.pause();
     report = emptyReport(bewly && !bewly.recommended ? "otherTab" : "empty");
     report.environment = list ? lists[type].name : (bewly?.name ?? "");
     bar.remove();
@@ -216,13 +226,19 @@ function render() {
   }
   result.matched = matched.length;
   // Read after all writes. A site's !important style can override the extension.
-  if (!revealed)
-    result.hidden = matched.filter(
-      (el) =>
-        getComputedStyle(el).display === "none" ||
-        (el.classList.contains("brw-measure") &&
-          getComputedStyle(el).visibility === "hidden"),
-    ).length;
+  const hidden = new Set(
+    revealed
+      ? []
+      : matched.filter(
+          (el) =>
+            getComputedStyle(el).display === "none" ||
+            (el.classList.contains("brw-measure") &&
+              getComputedStyle(el).visibility === "hidden"),
+        ),
+  );
+  result.hidden = hidden.size;
+  for (const [el, c] of cards)
+    if (!c.kind && !c.ad && !c.live && !hidden.has(el)) result.kept++;
   const target = opened?.card;
   const menuVideo =
     target &&
@@ -251,8 +267,9 @@ function render() {
   coverage(result, settings, [...cards.values()]);
   result.refill = refill.update(
     cards,
-    !list && settings.enabled && result.hidden > 0,
+    settings.enabled && result.hidden > 0,
     result.environment,
+    type,
   );
   report = result;
   if (bewly || list) return;
@@ -321,9 +338,9 @@ const observer = new MutationObserver((records) => {
   const candidates = list ? lists[type].selector : cells + ",#bewly";
   const changed = list
     ? type === "related"
-      ? ".video-page-card-small"
+      ? ".video-page-card-small,.rec-footer"
       : ".video-card"
-    : candidates;
+    : candidates + ",.load-more-anchor";
   for (const r of records) {
     const node =
       r.target instanceof Element ? r.target : r.target.parentElement;
@@ -347,7 +364,8 @@ const observer = new MutationObserver((records) => {
       dirty.add(el);
       update = true;
     } else if (
-      (!list && node.id === "bewly") ||
+      (type === "related" && node.closest(".recommend-list-v1 .rec-footer")) ||
+      (!list && (node.id === "bewly" || node.matches(".load-more-anchor"))) ||
       cards.has(node as HTMLElement) ||
       (r.attributeName === "class" && node.querySelector(candidates)) ||
       [...r.addedNodes, ...r.removedNodes].some(
@@ -401,6 +419,15 @@ function watch() {
         "data-up-level",
         "data-author-level",
         "data-play-count",
+        ...(scope() === "related"
+          ? [
+              "hidden",
+              "disabled",
+              "aria-disabled",
+              "aria-busy",
+              "aria-expanded",
+            ]
+          : []),
       ],
     });
   }
@@ -460,8 +487,10 @@ chrome.runtime.onMessage.addListener((m, _, respond) => {
   ) {
     if (m.type === "brw-lookup") lookup.more();
     if (m.type === "brw-refill") refill.reset();
-    if (m.type === "brw-reveal" && report.state === "ready")
+    if (m.type === "brw-reveal" && report.state === "ready") {
       revealed = !revealed;
+      refill.reset();
+    }
     run();
   }
   respond(report);

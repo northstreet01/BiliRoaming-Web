@@ -85,10 +85,12 @@ test("错误视频或错误用户不能借用等级，未知分区和方向不�
 test("同一页面限次，轮询不重置上限，拒绝后停止", async (t) => {
   globalThis.document = { hidden: false };
   globalThis.innerHeight = 800;
+  globalThis.innerWidth = 1280;
   globalThis.window = globalThis;
   t.after(() => {
     delete globalThis.document;
     delete globalThis.innerHeight;
+    delete globalThis.innerWidth;
     delete globalThis.window;
   });
   let time = 0,
@@ -112,7 +114,11 @@ test("同一页面限次，轮询不重置上限，拒绝后停止", async (t) =
   const s = { ...defaults, lookup: true, zones: "游戏" };
   const el = {
     classList: { contains: () => false },
+    closest: () => null,
+    checkVisibility: () => true,
     getBoundingClientRect: () => ({
+      left: 0,
+      right: 200,
       width: 200,
       height: 180,
       top: 12,

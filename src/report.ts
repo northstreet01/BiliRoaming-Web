@@ -18,6 +18,7 @@ export function emptyReport(
     lookup: "",
     refill: "idle" as RefillState,
     scanned: 0,
+    kept: 0,
     matched: 0,
     hidden: 0,
     revealed: false,

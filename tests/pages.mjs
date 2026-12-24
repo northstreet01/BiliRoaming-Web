@@ -117,7 +117,18 @@ try {
     await visible(el, false);
     const r = await check();
     assert.ok(r.reasons[field] > 0 && r.matched === r.hidden);
-    assert.equal(r.refill, "idle");
+    if (!live) {
+      const path = new URL(page.url()).pathname;
+      assert.equal(r.kept, 0);
+      assert.equal(
+        r.refill,
+        path.startsWith("/video/")
+          ? "unavailable"
+          : path.endsWith("/all")
+            ? "loading"
+            : "fixed",
+      );
+    }
   };
   const waitForReason = async (label) => {
     for (let i = 0; i < 40; i++) {
@@ -241,6 +252,106 @@ try {
     .waitFor({ state: "detached" });
   await set({ minViews: 0 });
   if (!live) {
+    // Pagination is owned by the page, not the extension. The first batch
+    // fails the threshold; only the second contains enough passing videos.
+    await set({ related: true, minViews: 0 });
+    await goto(origin + "/v/popular/all");
+    await waitForCard(pop);
+    await page.evaluate(() => {
+      window.attempts = 0;
+      window.first = document.querySelector(".card-list .video-card");
+      document.addEventListener("scroll", (e) => {
+        if (e.isTrusted) return;
+        const n = ++window.attempts;
+        for (let i = 0; i < 7; i++) {
+          const card = window.first.cloneNode(true);
+          card.querySelector(".brw-more")?.remove();
+          card.querySelector("a").href = `/video/av${n * 100 + i}`;
+          card.querySelector(".play-text").textContent = n === 1 ? "1" : "99万";
+          window.first.parentElement.append(card);
+        }
+      });
+    });
+    await set({ minViews: 100000 });
+    await page.waitForFunction(() => window.attempts >= 2);
+    await page
+      .locator(".card-list .brw-more")
+      .nth(14)
+      .waitFor({ state: "attached" });
+    const all = await check();
+    assert.deepEqual(
+      [all.refill, all.scanned, all.hidden, all.kept],
+      ["idle", 15, 8, 7],
+    );
+    assert.ok(
+      await page.evaluate(
+        () =>
+          window.first.isConnected && scrollY === 0 && window.attempts === 2,
+      ),
+    );
+    await walk("/v/popular/weekly");
+    await set({ minViews: 10000000 });
+    await visible(pop, false);
+    await page.waitForTimeout(800);
+    assert.equal((await check()).refill, "fixed");
+    assert.equal(await page.evaluate(() => window.attempts), 2);
+    await goto(origin + "/video/av42");
+    await waitForCard(rec);
+    await visible(rec, false);
+    assert.equal((await check()).refill, "unavailable");
+    await page.evaluate(() => {
+      window.clicks = 0;
+      const rail = document.querySelector(".recommend-list-v1");
+      rail.insertAdjacentHTML(
+        "beforeend",
+        '<div class="rec-footer">换一换</div>',
+      );
+      document
+        .querySelector("#bilibili-player")
+        .insertAdjacentHTML(
+          "beforeend",
+          '<button class="rec-footer">展开更多</button>',
+        );
+      document.addEventListener("click", (e) => {
+        if (e.target.closest(".rec-footer")) window.clicks++;
+      });
+      const footer = rail.querySelector(".rec-footer");
+      footer.onclick = () => {
+        const first = rail.querySelector(".video-page-card-small");
+        for (let i = 0; i < 6; i++) {
+          const el = first.cloneNode(true);
+          el.querySelector(".brw-more")?.remove();
+          el.querySelector("a").href = `/video/av${800 + i}`;
+          el.querySelector(
+            ".playinfo",
+          ).firstElementChild.nextSibling.textContent = i ? "2000万" : "1";
+          first.parentElement.append(el);
+        }
+        footer.textContent = "收起";
+      };
+    });
+    await page.waitForTimeout(850);
+    assert.equal(await page.evaluate(() => window.clicks), 0);
+    const footer = page.locator(".recommend-list-v1 .rec-footer");
+    await footer.evaluate((el) => (el.textContent = "展开更多"));
+    await page
+      .locator(".rec-list .brw-more")
+      .nth(6)
+      .waitFor({ state: "attached" });
+    const expanded = await check();
+    assert.deepEqual(
+      [expanded.refill, expanded.hidden, expanded.kept],
+      ["idle", 2, 5],
+    );
+    await set({ minViews: 1000000000 });
+    await page.waitForTimeout(800);
+    assert.equal((await check()).refill, "unavailable");
+    assert.equal(await page.evaluate(() => window.clicks), 1);
+    assert.equal(calls.length, 2);
+    console.log(
+      "PASS popular append, fixed list, delayed related expand, no refresh/collapse/player actions",
+    );
+    await set({ minViews: 0, related: false });
     await walk("/");
     await visible(page.locator(".brw-bar"));
   } else await goto(origin + "/");

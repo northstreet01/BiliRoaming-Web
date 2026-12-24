@@ -77,6 +77,9 @@ export function readList(el: HTMLElement, type: keyof typeof lists): Card {
     )?.[1],
     views: views(value ?? ""),
     seconds: duration(text(el, ".duration") ?? ""),
+    level: /^[0-6]$/.test(el.dataset.upLevel ?? "")
+      ? Number(el.dataset.upLevel)
+      : undefined,
     ...pageZone(el.dataset.rname?.trim()),
     ...labels(el),
   };

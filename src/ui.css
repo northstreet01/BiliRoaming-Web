@@ -447,7 +447,7 @@ footer b {
   color: #23283c;
   font-variant-numeric: tabular-nums;
 }
-.stats div:last-child b {
+.stats div:nth-child(3) b {
   color: var(--pink);
 }
 .result {

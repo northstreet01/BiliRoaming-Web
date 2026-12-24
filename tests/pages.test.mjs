@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { defaults, compile } from "../src/filter.ts";
 import { importRules, exportRules, ruleCount } from "../src/backup.ts";
 import { pageType } from "../src/pages.ts";
+import { pageLevels } from "../src/lookup.ts";
 import { parseInfo } from "../src/metadata.ts";
 test("限定播放页与热门三类列表，不匹配其它页面", () => {
   for (const path of [
@@ -101,4 +102,20 @@ test("按稿件校验 UID、时长，不将缺失或异常时长当作零", () =
       parseInfo("av42", { View: { ...View, duration } }).seconds,
       undefined,
     );
+});
+
+test("页面等级按 UID 复用，保留等级 0，冲突和非普通视频不传播", () => {
+  const levels = pageLevels([
+    { uid: "1", level: 0 },
+    { uid: "1", level: 4, ad: true },
+    { uid: "2", level: 3 },
+    { uid: "2", level: 6 },
+    { uid: "2", level: 3 },
+    { uid: "3", kind: "bangumi", level: 5 },
+    { uid: "4", live: true, level: 6 },
+  ]);
+  assert.equal(levels.get("1"), 0);
+  assert.equal(levels.get("2"), undefined);
+  assert.equal(levels.has("3"), false);
+  assert.equal(levels.has("4"), false);
 });

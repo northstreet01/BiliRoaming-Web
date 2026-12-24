@@ -1,8 +1,11 @@
 import { isEntry, type Card } from "./filter.ts";
 
-export type RefillState = "idle" | "loading" | "limit" | "stalled";
+export type RefillState = keyof typeof refillLabels;
+type Page = "home" | "popular" | "related";
 export const refillLabels = {
   idle: "",
+  unavailable: "未找到可用的追加入口",
+  fixed: "固定榜单，仅筛选已加载的视频",
   loading: "正在补充推荐…",
   limit: "本轮补充已达上限",
   stalled: "暂未加载到更多推荐",
@@ -19,6 +22,7 @@ function needsMore(
   grid: HTMLElement,
   viewport: HTMLElement | null,
   cards: Map<HTMLElement, Card>,
+  page: Page,
 ) {
   const bounds = grid.getBoundingClientRect();
   const bottom = Math.min(
@@ -26,20 +30,57 @@ function needsMore(
     viewport?.getBoundingClientRect().bottom ?? innerHeight,
   );
   if (!bounds.width || bounds.top >= bottom || bottom <= 0) return false;
+  // Do not expand the side rail when reading comments below the player.
+  if (page === "related" && bounds.bottom < 0) return false;
+  let count = 0;
   for (const [el, c] of cards) {
     if (
       el.parentElement !== grid ||
       c.ad ||
       c.live ||
-      isEntry(c) ||
+      c.kind ||
       el.classList.contains("brw-filtered")
     )
       continue;
     const rect = el.getBoundingClientRect();
-    if (rect.height && rect.bottom >= bottom + Math.min(100, rect.height / 3))
+    if (!rect.height || !rect.width) continue;
+    if (page === "related" && ++count >= 5) return false;
+    if (
+      rect.bottom >=
+      bottom + (page === "home" ? Math.min(100, rect.height / 3) : 0)
+    )
       return false;
   }
   return true;
+}
+
+// Only an explicit non-navigating expand/load control in this rail. Never
+// click links, refresh, collapse, next-play, or a generic page-wide button.
+function expandControl(grid: HTMLElement) {
+  const rail = grid.closest(".recommend-list-v1");
+  if (!rail || rail.querySelectorAll(".rec-list").length !== 1) return;
+  const controls = rail.querySelectorAll<HTMLElement>(
+    ":scope > .rec-footer, .rec-list > .rec-footer",
+  );
+  if (controls.length !== 1) return;
+  const el = controls[0];
+  if (
+    !el.matches("div,button,span") ||
+    el.closest(
+      'a,form,[hidden],[inert],[disabled],[aria-disabled="true"],[aria-busy="true"],[aria-expanded="true"]',
+    ) ||
+    el.querySelector('a,button,input,[role="button"]') ||
+    !el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) ||
+    !el.offsetHeight ||
+    !el.offsetWidth
+  )
+    return;
+  if (
+    /^(?:展开|展开更多|加载更多|查看更多)(?:视频|推荐)?$/.test(
+      el.textContent?.replace(/\s/g, "") ?? "",
+    )
+  )
+    return el;
 }
 
 // Use only page-owned pagination. Never simulate a wheel, move the scroll
@@ -85,7 +126,8 @@ export function createRefill(schedule: () => void) {
     attempts = 0,
     started = 0,
     lastAttempt = 0,
-    previous = "";
+    settled = 0;
+  const seen = new Set<string>();
   function cleanup() {
     clearTimeout(restoreTimer);
     restore?.();
@@ -100,19 +142,24 @@ export function createRefill(schedule: () => void) {
     root = undefined;
     attempts = 0;
     state = "idle";
-    previous = "";
+    settled = 0;
+    seen.clear();
     return state;
   }
   function update(
     cards: Map<HTMLElement, Card>,
     active: boolean,
     environment: string,
+    page: Page,
   ): RefillState {
-    if (!active || !cards.size) return reset();
-    let last: HTMLElement | undefined;
-    for (const [el, card] of cards) if (!isEntry(card)) last = el;
-    if (!last) return reset();
-    const grid = last.parentElement;
+    if (!cards.size) return reset();
+    const grids = new Set<HTMLElement>();
+    for (const [el, card] of cards)
+      if (!isEntry(card) && el.parentElement) grids.add(el.parentElement);
+    const parents = [...grids];
+    const grid =
+      parents.find((el) => el.querySelector(":scope > .load-more-anchor")) ??
+      parents.at(-1);
     if (!grid) return reset();
     const viewport = grid.closest<HTMLElement>(
       "[data-overlayscrollbars-viewport]",
@@ -124,45 +171,67 @@ export function createRefill(schedule: () => void) {
       environment === "BewlyCat" &&
       grid.querySelector(":scope > .load-more-sentinel");
     if (root !== grid) reset();
+    if (!active && !root) return "idle";
     if (document.hidden) {
       pause();
       return state;
     }
-    if (!needsMore(grid, viewport, cards)) return reset();
-    const hasLoader = !!(viewport || anchor || cat);
-    if (!hasLoader && !root) return "idle";
-    // A status query, skeleton mutation or a repeated scroll event must not
-    // grant another round after a failure or an exhausted budget.
-    if (state === "limit" || state === "stalled") return state;
     const now = performance.now();
+    clearTimeout(timer);
+    if (!active || !needsMore(grid, viewport, cards, page)) {
+      // A newly added row can look full until its metadata arrives. Keep
+      // the round's budget until the list has actually stayed full.
+      if (root) {
+        settled ||= now;
+        if (now - settled >= STALL) return reset();
+        timer = window.setTimeout(schedule, Math.ceil(STALL - (now - settled)));
+      }
+      return "idle";
+    }
+    settled = 0;
+    if (page === "popular" && /\/(weekly|history)\/?$/.test(location.pathname))
+      return "fixed";
+    const control = page === "related" ? expandControl(grid) : undefined;
+    const hasLoader =
+      page === "related"
+        ? !!control
+        : page === "popular" || !!(viewport || anchor || cat);
+    if (!hasLoader && !root) return "unavailable";
+    if (state === "limit" || state === "stalled") return state;
     if (!root) {
       root = grid;
       started = now;
       state = "loading";
     }
-    clearTimeout(timer);
     const deadline = started + DEADLINE;
     if (now >= deadline) return (state = "limit");
-    // Virtual feeds can recycle the same number of nodes for a new batch.
-    const progress = JSON.stringify([
-      cards.size,
-      last.dataset.index,
-      cards.get(last)?.title,
-    ]);
+    // Reordering/duplicating a batch is not progress. Virtual grids can
+    // legitimately reuse every slot, even for videos with identical titles.
     let due = attempts ? lastAttempt + INTERVAL : started + INITIAL_DELAY;
     if (now >= due) {
-      if (!hasLoader || (attempts && progress === previous)) {
+      const batch = new Set<string>();
+      for (const [el, c] of cards)
+        if (el.parentElement === grid && !c.ad && !c.live && !c.kind && c.video)
+          batch.add(c.video);
+      const progress = [...batch].some((id) => !seen.has(id));
+      if (!hasLoader || (attempts && !progress)) {
+        if (page === "related" && !control && progress) return "unavailable";
         // An anchor may temporarily disappear while a batch is in flight.
         due = (attempts ? lastAttempt : started) + STALL;
         if (now >= due) return (state = "stalled");
       } else {
         if (attempts >= MAX_ATTEMPTS) return (state = "limit");
-        previous = progress;
+        for (const id of batch) seen.add(id);
         attempts++;
         lastAttempt = now;
         due = now + INTERVAL;
         cleanup();
-        restore = append(grid, viewport, anchor);
+        if (control) control.click();
+        else if (page === "popular")
+          document.dispatchEvent(new Event("scroll", { bubbles: true }));
+        else restore = append(grid, viewport, anchor);
+        // Synchronous page handlers run while our observers are disconnected.
+        schedule();
         if (restore) restoreTimer = window.setTimeout(cleanup, 300);
       }
     }

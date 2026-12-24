@@ -196,6 +196,87 @@ try {
   await set({ zones: "射击游戏" });
   await visible(9, false);
   assert.equal(calls.filter(([url]) => url.endsWith("aid=9")).length, 1);
+  // A visible detail can also resolve another card's UP level. Do not send
+  // a redundant profile request for the first card, or query clipped cards.
+  await set({ lookup: false, zones: "", minLevel: 0 });
+  await page.goto(root);
+  await page.locator(".brw-bar").waitFor();
+  await page.locator(".container").evaluate(
+    (el, html) => {
+      el.innerHTML = html;
+    },
+    card(11, 11, 121).replace(
+      'class="feed-card"',
+      'class="feed-card" style="position:fixed;left:2000px"',
+    ) +
+      card(12, 12, 143).replace(
+        'class="feed-card"',
+        'class="feed-card" data-rname="游戏"',
+      ) +
+      card(13, 13, 143),
+  );
+  const start = calls.length;
+  await set({ lookup: true, zones: "舞蹈", minLevel: 4 });
+  await until(() => calls.length > start);
+  await page.waitForTimeout(950);
+  assert.deepEqual(
+    calls.slice(start).map(([url]) => url),
+    [api + "view/detail?aid=13"],
+  );
+  await set({ lookup: false, zones: "" });
+  await page.locator("#c13").evaluate((el) => (el.dataset.upLevel = "2"));
+  await visible(12, false);
+  await visible(13, false);
+  await page.locator("#c13").evaluate((el) => delete el.dataset.upLevel);
+  await visible(12, true);
+  assert.equal(calls.length, start + 1);
+  console.log(
+    "PASS clipped cards, combined detail/level query and local UID reuse",
+  );
+  // One tall card provisionally fills the page. When its category arrives
+  // it is rejected, and the same round must resume, respecting the interval.
+  await set({ minLevel: 0 });
+  await page.locator(".container").evaluate(
+    (el, samples) => {
+      el.innerHTML = '<div class="load-more-anchor"></div>';
+      const add = () =>
+        el
+          .querySelector(".load-more-anchor")
+          .insertAdjacentHTML("beforebegin", samples.shift());
+      add();
+      window.batches = [];
+      document.addEventListener("scroll", (e) => {
+        if (e.isTrusted) return;
+        window.batches.push(performance.now());
+        if (samples.length) add();
+      });
+    },
+    [
+      card(14, 14, 154).replace(
+        'class="feed-card"',
+        'class="feed-card" data-rname="游戏"',
+      ),
+      ...[15, 16].map((n) =>
+        card(n, n, n * 11).replace(
+          'class="feed-card"',
+          'class="feed-card" style="height:110vh"',
+        ),
+      ),
+    ],
+  );
+  await set({ lookup: true, zones: "游戏" });
+  await visible(16, true);
+  await until(() => calls.some(([url]) => url.endsWith("aid=16")));
+  await visible(15, false);
+  await page.waitForTimeout(300);
+  const batches = await page.evaluate(() => window.batches);
+  assert.equal(batches.length, 2);
+  assert.ok(batches[1] - batches[0] >= 1090);
+  assert.deepEqual(
+    calls.slice(start + 1).map(([url]) => url),
+    [api + "view/detail?aid=15", api + "view/detail?aid=16"],
+  );
+  console.log("PASS asynchronous zone rejection resumes the same refill round");
   console.log(
     "PASS offline lookup: privacy, dedup, thresholds, subzone, undo, recycling, opt-out, type filters, Cat chips",
   );

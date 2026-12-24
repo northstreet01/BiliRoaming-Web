@@ -83,6 +83,12 @@ try {
           window.loads++;
           if (mode === "stall") return;
           setTimeout(() => {
+            if (mode === "duplicate") {
+              const copy = grid.children[1].cloneNode(true);
+              copy.querySelector(".brw-more")?.remove();
+              grid.insertBefore(copy, grid.lastElementChild);
+              return;
+            }
             insert(20);
             if (mode === "normal") for (let j = 0; j < 8; j++) insert(200);
           }, 65);
@@ -104,6 +110,10 @@ try {
     await page.locator(".brw-more").first().waitFor({ state: "attached" });
   }
   const loads = () => page.evaluate(() => window.loads);
+  await fixture("native", "duplicate");
+  await page.waitForTimeout(5100);
+  assert.equal(await loads(), 1);
+  assert.equal((await report()).refill, "stalled");
   for (const kind of ["native", "bewly", "cat"]) {
     await fixture(kind);
     await page.waitForFunction(() => window.loads > 0, null, { timeout: 3000 });
@@ -111,6 +121,7 @@ try {
     const r = await report();
     assert.equal(await loads(), 2);
     assert.equal(r.hidden, 20 + (await loads()));
+    assert.equal(r.kept, 17);
     assert.equal(r.scanned - r.hidden, 1 + 8 * (await loads()));
     assert.ok(
       await page.evaluate(
