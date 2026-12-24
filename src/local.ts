@@ -69,10 +69,19 @@ function fill(c: Card, source: Card): Card {
   ) {
     out.views = source.views;
     out.rounded = source.rounded;
+    out.viewStep = source.viewStep;
   }
   if (out.uid && out.uid === source.uid) out.level ??= source.level;
   return (
-    ["uid", "seconds", "category", "subcategory", "level", "views"] as const
+    [
+      "uid",
+      "seconds",
+      "category",
+      "subcategory",
+      "level",
+      "views",
+      "rounded",
+    ] as const
   ).some((k) => out[k] !== c[k])
     ? out
     : c;
@@ -113,7 +122,11 @@ export function createLocal() {
         "seconds",
         "views",
       ] as const) {
-        const known = group.filter((c) => c[field] != null);
+        let known = group.filter((c) => c[field] != null);
+        if (field === "views") {
+          const exact = known.filter((c) => !c.rounded);
+          if (exact.length) known = exact;
+        }
         if (!known.length || known.some((c) => c[field] !== known[0][field]))
           continue;
         if (
@@ -122,7 +135,10 @@ export function createLocal() {
         )
           continue;
         Object.assign(shared, { [field]: known[0][field] });
-        if (field === "views") shared.rounded = known.every((c) => c.rounded);
+        if (field === "views" && known[0].rounded) {
+          shared.rounded = true;
+          shared.viewStep = Math.min(...known.map((c) => c.viewStep ?? 1));
+        }
       }
       current.set(id, info ? fill(shared, info) : shared);
     }

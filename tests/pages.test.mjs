@@ -36,6 +36,7 @@ test("备份仅迁移规则、正则、门槛与类型，不改变隐私和页�
       popular: true,
       related: true,
       lookup: true,
+      verifyViews: true,
       mode: "custom",
     }),
   );
@@ -43,6 +44,7 @@ test("备份仅迁移规则、正则、门槛与类型，不改变隐私和页�
   assert.ok(r.titlesRegex && r.banner && r.minLevel === 5);
   for (const k of [
     "lookup",
+    "verifyViews",
     "mode",
     "columns",
     "enabled",
@@ -54,6 +56,7 @@ test("备份仅迁移规则、正则、门槛与类型，不改变隐私和页�
   for (const patch of [
     { block: "wrong" },
     { lookup: true },
+    { verifyViews: true },
     { minViews: -1 },
     { banner: 0 },
     { minLevel: 7 },

@@ -14,6 +14,7 @@ export const defaults = {
   bangumi: false,
   minViews: 0,
   lookup: false,
+  verifyViews: false,
   minLevel: 0,
   minSeconds: 0,
   maxSeconds: 0,
@@ -33,6 +34,7 @@ export type Card = {
   subcategory?: string;
   views?: number;
   rounded?: boolean;
+  viewStep?: number;
   seconds?: number;
   level?: number;
   uid?: string;
@@ -80,7 +82,25 @@ export function playCount(text: string) {
     Number(match[1].replaceAll(",", "") + (match[2] ?? "")) *
       (scales[match[3]] ?? 1),
   );
-  return Number.isSafeInteger(n) ? { views: n, rounded: !!match[3] } : {};
+  if (!Number.isSafeInteger(n)) return {};
+  if (!match[3]) return { views: n, rounded: false };
+  const decimals = match[2] ? match[2].length - 1 : 0;
+  return {
+    views: n,
+    rounded: true,
+    viewStep: Math.max(1, scales[match[3]] / 10 ** decimals),
+  };
+}
+// A displayed unit may be rounded to nearest or truncated. Only ask for a
+// count when those plausible integer values straddle the inclusive minimum.
+export function needsViewCheck(s: Settings, c: Card) {
+  if (!s.enabled || !s.lookup || !s.verifyViews || !s.minViews) return false;
+  if (c.views == null) return true;
+  if (!c.rounded) return false;
+  const step = c.viewStep ?? 1;
+  return (
+    s.minViews > c.views - Math.floor(step / 2) && s.minViews < c.views + step
+  );
 }
 export function views(text: string) {
   return playCount(text).views;
@@ -166,7 +186,8 @@ export function compile(s: Settings) {
     if (c.kind === "bangumi" && s.bangumi) return "番剧影视";
     if (!c.live && !c.ad && !c.kind) {
       if (c.vertical && s.vertical) return "竖屏";
-      if (c.views != null && c.views < s.minViews) return "播放量";
+      if (c.views != null && c.views < s.minViews && !needsViewCheck(s, c))
+        return "播放量";
       if (
         c.seconds != null &&
         (c.seconds < s.minSeconds || (s.maxSeconds && c.seconds > s.maxSeconds))

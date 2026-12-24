@@ -21,7 +21,13 @@ export function cardKind(href?: string): Card["kind"] {
 }
 export type Info = Pick<
   Card,
-  "category" | "subcategory" | "level" | "uid" | "vertical" | "seconds"
+  | "category"
+  | "subcategory"
+  | "level"
+  | "uid"
+  | "vertical"
+  | "seconds"
+  | "views"
 >;
 // The detail response also contains tags and related videos. Neither describes
 // the recommendation's Android args.tname or args.rcmd_reason.
@@ -34,6 +40,7 @@ type Payload = {
     aid?: unknown;
     tid_v2?: unknown;
     duration?: unknown;
+    stat?: { view?: unknown };
     tname_v2?: unknown;
     owner?: { mid?: unknown };
     dimension?: { width?: unknown; height?: unknown; rotate?: unknown };
@@ -93,12 +100,25 @@ export function parseInfo(key: string, data?: Payload): Info | undefined {
     v.duration > 0
       ? v.duration
       : undefined;
-  if (zone || n != null || vertical != null || seconds != null || uid)
+  const count = v.stat?.view;
+  const views =
+    typeof count === "number" && Number.isSafeInteger(count) && count >= 0
+      ? count
+      : undefined;
+  if (
+    zone ||
+    n != null ||
+    vertical != null ||
+    seconds != null ||
+    uid ||
+    views != null
+  )
     return {
       ...zone,
       uid,
       level: n,
       vertical,
+      ...(views != null ? { views } : {}),
       ...(seconds != null ? { seconds } : {}),
     };
 }

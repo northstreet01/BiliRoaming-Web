@@ -1,5 +1,11 @@
 import type { RefillState } from "./refill.ts";
-import { groups, isEntry, type Settings, type Card } from "./filter.ts";
+import {
+  needsViewCheck,
+  groups,
+  isEntry,
+  type Settings,
+  type Card,
+} from "./filter.ts";
 export function emptyReport(
   state:
     | "disabled"
@@ -20,6 +26,7 @@ export function emptyReport(
     scanned: 0,
     reused: 0,
     requests: 0,
+    plays: { exact: 0, estimated: 0, missing: 0, deferred: 0 },
     kept: 0,
     matched: 0,
     hidden: 0,
@@ -34,6 +41,14 @@ export type Report = ReturnType<typeof emptyReport>;
 export function coverage(report: Report, s: Settings, cards: Card[]) {
   const content = cards.filter((c) => !isEntry(c));
   const videos = content.filter((c) => !c.ad && !c.live && !c.kind);
+  for (const c of videos) {
+    if (c.views == null) report.plays.missing++;
+    else if (!c.rounded) report.plays.exact++;
+    else {
+      report.plays.estimated++;
+      if (needsViewCheck(s, c)) report.plays.deferred++;
+    }
+  }
   const fields: [keyof Card, string, boolean][] = [
     ["views", "播放量", !!s.minViews],
     ["seconds", "时长", !!(s.minSeconds || s.maxSeconds)],
@@ -64,6 +79,14 @@ export function coverage(report: Report, s: Settings, cards: Card[]) {
       report.missing.push(`${label} ${count}/${eligible.length}`);
   }
 }
+export function viewSummary({ plays }: Report) {
+  if (!plays) return "";
+  const { exact, estimated, missing, deferred } = plays;
+  return (
+    `播放量：精确 ${exact} · 估算 ${estimated} · 缺失 ${missing}` +
+    (deferred ? `\n${deferred} 张接近门槛，未按估算值屏蔽。` : "")
+  );
+}
 export function status(r: Report) {
   switch (r.state) {
     case "offline":
@@ -85,6 +108,7 @@ export function status(r: Report) {
   }
   if (r.revealed) return "正在临时显示";
   if (r.hidden < r.matched) return "有命中未隐藏";
+  if (r.plays?.deferred) return "部分播放量未核实";
   if (r.missing.length) return "部分规则缺少数据";
   return r.hidden ? "已隐藏命中卡片" : "已扫描 · 暂无命中";
 }

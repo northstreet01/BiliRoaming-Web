@@ -16,7 +16,7 @@ import {
   isOpen,
   updateMenu,
 } from "./menu.ts";
-import { coverage, emptyReport, status } from "./report.ts";
+import { coverage, emptyReport, status, viewSummary } from "./report.ts";
 let settings = { ...defaults },
   decide = compile(settings),
   report = emptyReport("loading");
@@ -307,7 +307,7 @@ function render() {
     .join("　");
   setText(
     details,
-    `${reasons ? "命中原因：" + reasons : "尚未命中规则"}\n字段识别：${fields}\n本地补齐 ${result.reused} 张 · 本页补查 ${result.requests} 次\n缺失字段跳过对应条件。鼠标移到封面左上角，点 ••• 添加屏蔽。`,
+    `${reasons ? "命中原因：" + reasons : "尚未命中规则"}\n字段识别：${fields}\n${viewSummary(result)}\n本地补齐 ${result.reused} 张 · 本页补查 ${result.requests} 次\n缺失字段跳过对应条件。鼠标移到封面左上角，点 ••• 添加屏蔽。`,
   );
 }
 function run() {
@@ -464,6 +464,7 @@ async function refresh() {
     const modeChanged = settings.mode !== next.mode;
     refill.reset();
     if (!next.lookup || !next.enabled) lookup.clearCache();
+    else if (settings.verifyViews && !next.verifyViews) lookup.pause();
     settings = next;
     decide = compile(settings);
     if (modeChanged || previousScope !== scope() || report.state !== "ready")

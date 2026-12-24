@@ -11,7 +11,7 @@ import { exportRules, importRules, ruleCount } from "./backup.ts";
 import { load, save, edit } from "./storage.ts";
 import { zoneGroups } from "./zones.ts";
 import { refillLabels } from "./refill.ts";
-import { emptyReport, status } from "./report.ts";
+import { emptyReport, status, viewSummary } from "./report.ts";
 const popup = location.pathname === "/popup.html";
 const s = ref({ ...defaults }),
   loaded = ref(false),
@@ -296,10 +296,13 @@ function options() {
         <p v-if="s.enabled && report.reused != null">
           本地补齐 {{ report.reused }} 张 · 本页补查 {{ report.requests }} 次
         </p>
+        <p class="play-summary" v-if="report.totals['播放量'] && report.plays">
+          {{ viewSummary(report) }}
+        </p>
         <div
           class="meter"
           v-for="name in [
-            '播放量',
+            ...(!report.plays ? ['播放量'] : []),
             '时长',
             '分区',
             ...(s.zones.trim() ? ['子分区'] : []),
@@ -348,7 +351,8 @@ function options() {
           v-if="
             s.lookup &&
             s.enabled &&
-            (s.zones.trim() ||
+            ((s.verifyViews && s.minViews) ||
+              s.zones.trim() ||
               s.minLevel ||
               s.vertical ||
               ((s.popular || s.related) &&
@@ -499,15 +503,31 @@ function options() {
                 role="switch"
                 aria-label="公开数据补全"
                 :aria-checked="s.lookup"
-                @click="change({ lookup: !s.lookup })"
+                @click="change({ lookup: !s.lookup, verifyViews: false })"
               ></button>
             </div>
             <p>
-              优先复用页面已有数据。开启后，只按分区、等级或竖屏规则补查屏内视频缺失的信息；联动列表也会按规则补查缺失的
+              优先复用页面数据。按分区、等级或竖屏规则补查屏内视频；联动列表也可按规则补查
               UID 和时长。点「•••」可补查分区、子分区和联动列表缺失的 UID。只向
               B 站发送视频 ID 或 UP 主 UID，不带 Cookie，不发送规则。每轮最多 48
-              次。
+              次。查到的精确播放量会替代缩写或缺失值。
             </p>
+            <p v-if="!s.lookup && s.minViews">
+              仅有缩写时按显示值估算。开启补全后，可单独允许核实临界和缺失播放量。
+            </p>
+            <template v-if="s.lookup">
+              <div class="switchRow">
+                核实临界和缺失播放量<button
+                  role="switch"
+                  aria-label="核实临界和缺失播放量"
+                  :aria-checked="s.verifyViews"
+                  @click="change({ verifyViews: !s.verifyViews })"
+                ></button>
+              </div>
+              <p>
+                设置最低播放量后，仅对屏内播放量缺失或缩写接近门槛的视频追加查询。未取得原数时，临界卡片不按估算值屏蔽。
+              </p>
+            </template>
             <p
               v-if="!s.lookup && (s.minLevel || s.zones.trim() || s.vertical)"
               class="hint"

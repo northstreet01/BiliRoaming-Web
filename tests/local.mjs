@@ -47,13 +47,21 @@ try {
   const card = (id) =>
     `<div class="feed-card" id="c${id}"><div class="bili-video-card"><h3 class="bili-video-card__info--tit"><a href="/video/av${id}">样本 ${id}</a></h3><a href="https://space.bilibili.com/${id * 11}">作者</a><span class="bili-video-card__stats--text">1万</span></div></div>`;
   let items = [];
+  let grid = [1, 2, 3].map(card).join("");
+  const counts = new Map([
+    [3, 10001],
+    [4, 9999],
+    [5, 10001],
+    [6, 0],
+    [8, 1],
+  ]);
   const related = `<div class="recommend-list-v1"><div class="rec-list"><div class="video-page-card-small"><div class="info"><a href="/video/av42"><p class="title">相关样本</p></a></div></div></div></div>`;
   await ctx.route("**/*", (route) => {
     const url = route.request().url();
     if (url === root)
       return route.fulfill({
         contentType: "text/html;charset=utf-8",
-        body: `<script>window.__pinia={feed:{data:{recommend:{item:${JSON.stringify(items)}}}}};window.replies=[];window.addEventListener('brw-feed',e=>replies.push(e.detail));</script><main class="feed2"><div class="container">${[1, 2, 3].map(card).join("")}</div></main>`,
+        body: `<script>window.__pinia={feed:{data:{recommend:{item:${JSON.stringify(items)}}}}};window.replies=[];window.addEventListener('brw-feed',e=>replies.push(e.detail));</script><main class="feed2"><div class="container">${grid}</div></main>`,
       });
     if (url === root + "video/av99")
       return route.fulfill({
@@ -69,7 +77,12 @@ try {
       json: {
         code: 0,
         data: {
-          View: { aid, tid_v2: 2084, owner: { mid } },
+          View: {
+            aid,
+            tid_v2: 2084,
+            owner: { mid },
+            stat: { view: counts.get(aid) },
+          },
           Card: { card: { mid, level_info: { current_level: 6 } } },
         },
       },
@@ -100,12 +113,13 @@ try {
   assert.equal(r.requests, 1);
   assert.equal(r.reused, 2);
   assert.equal(r.kept, 3);
+  assert.equal(r.plays.exact, 3); // existing detail request also corrected the third video's abbreviation
   await popup.getByText("本地补齐 2 张 · 本页补查 1 次").waitFor();
   await mkdir("output/playwright", { recursive: true });
   await popup
     .locator(".popup")
     .screenshot({ path: "output/playwright/local.png" });
-  await popup.close();
+
   console.log(
     "same 3 visible videos: 3 lookups without page metadata, 1 with 2 complete local rows",
   );
@@ -183,6 +197,92 @@ try {
   assert.equal((await status()).reused, 0);
   console.log(
     "local rules, Bewly shadow grids, slot reuse, later batches, disable/reset and related SPA passed",
+  );
+  // A minimum just above a rounded badge must not hide it before verification.
+  await set({ related: false, block: "", minViews: 10001, lookup: true });
+  items = [item(1, 6, 2071, 15000)];
+  grid =
+    card(1) +
+    card(4) +
+    card(5) +
+    card(6).replace("1万", "") +
+    card(7).replace("1万", "3.5万") +
+    card(8).replace("1万", "12345") +
+    card(9);
+  await load();
+  await waitCalls(0);
+  const before = await status();
+  assert.equal(before.hidden, 3);
+  assert.deepEqual(before.plays, {
+    exact: 2,
+    estimated: 4,
+    missing: 1,
+    deferred: 0,
+  });
+  const check = ui.getByRole("switch", { name: "核实临界和缺失播放量" });
+  assert.equal(await check.getAttribute("aria-checked"), "false");
+  await check.click();
+  await page.bringToFront();
+  await waitCalls(4);
+  assert.deepEqual(
+    requests,
+    [4, 5, 6, 9].map((n) => api + n),
+  );
+  const after = await status();
+  assert.deepEqual(after.plays, {
+    exact: 5,
+    estimated: 2,
+    missing: 0,
+    deferred: 1,
+  });
+  assert.deepEqual(after.reasons, { 播放量: 2 });
+  for (const n of [4, 6]) assert.ok(await page.locator("#c" + n).isHidden());
+  for (const n of [1, 5, 7, 8, 9])
+    assert.ok(await page.locator("#c" + n).isVisible());
+  await popup.getByText(/播放量：精确 5 · 估算 2 · 缺失 0/).waitFor();
+  await popup
+    .locator(".popup")
+    .screenshot({ path: "output/playwright/views.png" });
+  await page.getByText("查看详情").click();
+  assert.match(
+    await page.locator(".brw-details").innerText(),
+    /播放量：精确 5 · 估算 2 · 缺失 0/,
+  );
+  await popup.close();
+  await set({ zones: "游戏" });
+  await waitCalls(6);
+  assert.deepEqual(requests.slice(4), [api + "7", api + "8"]);
+  assert.ok(await page.locator("#c8").isVisible()); // explicit DOM count wins over detail
+  assert.equal((await status()).hidden, 3);
+  console.log(
+    "views: 0 extra requests by default, only 4 uncertain counts checked; missing result retained and exact DOM protected",
+  );
+  await set({ zones: "" });
+  requests.length = 0;
+  items = [];
+  const replacement = card(10)
+    .replace("1万", "22000")
+    .replace('class="feed-card"', 'class="feed-card" style="height:1000px"');
+  grid = `${card(4)}<div class="load-more-anchor"></div>
+    <script>document.addEventListener("scroll", () => {
+      document.querySelector(".load-more-anchor").insertAdjacentHTML("beforebegin", ${JSON.stringify(replacement)});
+    }, {once:true})</script>`;
+  await load();
+  await page.locator("#c10").waitFor();
+  const filled = await status();
+  assert.equal(filled.hidden, 1);
+  assert.equal(filled.kept, 1);
+  assert.deepEqual(requests, [api + "4"]);
+  await ui.getByRole("switch", { name: "公开数据补全" }).click();
+  await check.waitFor({ state: "detached" });
+  assert.equal(
+    await ui.evaluate(
+      async () => (await chrome.storage.local.get("verifyViews")).verifyViews,
+    ),
+    false,
+  );
+  console.log(
+    "views: late exact result triggered native refill; master switch revoked opt-in",
   );
 } finally {
   await ctx.close();

@@ -1,4 +1,4 @@
-import { lines, type Card, type Settings } from "./filter.ts";
+import { lines, needsViewCheck, type Card, type Settings } from "./filter.ts";
 import { zoneGroups } from "./zones.ts";
 import { fetchInfo, Refused, type Info } from "./metadata.ts";
 
@@ -85,6 +85,9 @@ export function createLookup(schedule: () => void) {
     return {
       ...c,
       uid,
+      ...(info?.views != null && (c.views == null || c.rounded)
+        ? { views: info.views, rounded: false, viewStep: undefined }
+        : {}),
       seconds: c.seconds ?? info?.seconds,
       vertical: c.vertical ?? info?.vertical,
       category: c.category ?? info?.category,
@@ -167,7 +170,14 @@ export function createLookup(schedule: () => void) {
     const withDetails = new Set<string>();
     const uidRule = list && !!s.block.trim();
     const timeRule = list && !!(s.minSeconds || s.maxSeconds);
-    if (zones || s.minLevel || s.vertical || uidRule || timeRule)
+    if (
+      zones ||
+      s.minLevel ||
+      s.vertical ||
+      uidRule ||
+      timeRule ||
+      (s.verifyViews && s.minViews)
+    )
       for (const [el, c] of cards) {
         if (
           !c.video ||
@@ -182,6 +192,7 @@ export function createLookup(schedule: () => void) {
           (!c.category || (!c.subcategory && needsChild.has(c.category)));
         const detail =
           (needZone ||
+            needsViewCheck(s, c) ||
             (uidRule && !c.uid) ||
             (timeRule && c.seconds == null) ||
             (s.vertical && c.vertical == null)) &&

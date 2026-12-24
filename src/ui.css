@@ -615,3 +615,16 @@ body {
 .popup .meter {
   grid-template-columns: 56px 1fr minmax(56px, max-content);
 }
+.popup .play-summary {
+  margin-top: 9px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: #f3f5fd;
+  color: #525a70;
+  white-space: pre-line;
+  font-variant-numeric: tabular-nums;
+}
+.popup .play-summary::first-line {
+  color: #424f87;
+  font-weight: 600;
+}
