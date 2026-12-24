@@ -3,7 +3,7 @@ import { chromium } from "playwright-core";
 import { resolve } from "node:path";
 import assert from "node:assert/strict";
 import { mkdir, readFile } from "node:fs/promises";
-const peer = process.argv[2];
+const peer = process.argv.slice(2).find((v) => v !== "--refill");
 const dir = [resolve("dist"), ...(peer ? [resolve(peer)] : [])].join(",");
 const manifest = peer
   ? JSON.parse(await readFile(resolve(peer, "manifest.json"), "utf8"))
@@ -21,7 +21,7 @@ const ctx = await chromium.launchPersistentContext("", {
   viewport: { width: 1440, height: 960 },
   args: [`--disable-extensions-except=${dir}`, `--load-extension=${dir}`],
 });
-try {
+async function run() {
   const page = await ctx.newPage();
   page.setDefaultTimeout(8000);
   await page.goto("chrome://extensions");
@@ -57,6 +57,66 @@ try {
   if (peer) {
     assert.ok(before.fields["播放量"] > 0 && before.fields["时长"] > 0);
     assert.equal(await page.locator(".brw-bar,.brw-grid").count(), 0);
+  }
+  if (process.argv.includes("--refill")) {
+    await mkdir("output/playwright", { recursive: true });
+    // Hide all but one initial video. Never scroll or poll the popup during refill.
+    const selector = peer
+      ? '.video-card h3 a[href*="/video/"]'
+      : '.bili-video-card__info--tit a[href*="/video/"]';
+    const initial = await page.evaluate((selector) => {
+      const root = document.querySelector("#bewly")?.shadowRoot ?? document;
+      const videos = [...root.querySelectorAll(selector)].filter((x) =>
+        x.closest(".video-card,.bili-video-card")?.querySelector(".brw-more"),
+      );
+      window.initialVideos = new Set(videos.map((x) => x.pathname));
+      window.retained = videos[0];
+      return videos.map((x) => x.textContent.trim().replace(/\s+/g, " "));
+    }, selector);
+    assert.ok(initial.length > 3);
+    const snapshot = () =>
+      page.evaluate((selector) => {
+        const root = document.querySelector("#bewly")?.shadowRoot ?? document;
+        const videos = [...root.querySelectorAll(selector)].filter((x) =>
+          x.closest(".video-card,.bili-video-card")?.querySelector(".brw-more"),
+        );
+        const visible = videos.filter((x) => x.getClientRects().length);
+        return {
+          scanned: videos.length,
+          visible: visible.length,
+          onScreen: visible.filter((x) => {
+            const rect = x
+              .closest(".video-card,.bili-video-card")
+              .getBoundingClientRect();
+            return rect.top < innerHeight && rect.bottom > 0;
+          }).length,
+          added: visible.filter((x) => !window.initialVideos.has(x.pathname))
+            .length,
+          kept: visible.includes(window.retained),
+          scroll:
+            root.querySelector("[data-overlayscrollbars-viewport]")
+              ?.scrollTop ?? scrollY,
+        };
+      }, selector);
+    await ui.evaluate(
+      (titles) => chrome.storage.local.set({ titles }),
+      initial.slice(1).join("\n"),
+    );
+    await page.locator(".brw-filtered").first().waitFor({ state: "attached" });
+    const filtered = await snapshot();
+    console.log("filtered", filtered);
+    await page.screenshot({ path: shot("refill-before") });
+    await page.waitForTimeout(8300);
+    const filled = await snapshot();
+    console.log("refilled", filled);
+    await page.screenshot({ path: shot("refill-after") });
+    assert.ok(filtered.visible <= 3);
+    assert.ok(
+      filled.kept && filled.added > 0 && filled.onScreen > filtered.onScreen,
+    );
+    assert.equal(filled.scroll, filtered.scroll);
+    console.log("PASS live refill", ctx.browser().version());
+    return;
   }
   const card = page
     .locator(
@@ -181,6 +241,9 @@ try {
   await ui.locator(".meter").first().waitFor();
   await ui.locator(".popup").screenshot({ path: shot("popup") });
   console.log("PASS live", ctx.browser().version());
+}
+try {
+  await run();
 } finally {
   await ctx.close();
 }

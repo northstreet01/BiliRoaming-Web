@@ -1,3 +1,4 @@
+import type { RefillState } from "./refill.ts";
 import { groups, type Settings, type Card } from "./filter.ts";
 export function emptyReport(
   state:
@@ -13,6 +14,7 @@ export function emptyReport(
   return {
     state,
     environment: "",
+    refill: "idle" as RefillState,
     scanned: 0,
     matched: 0,
     hidden: 0,

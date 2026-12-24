@@ -1,3 +1,4 @@
+import { createRefill, refillLabels } from "./refill.ts";
 import { compile, defaults, type Card } from "./filter.ts";
 import { bewlyHome, bewlyChanged, readBewly, styleBewly } from "./bewly.ts";
 import { load } from "./storage.ts";
@@ -10,6 +11,7 @@ let settings = { ...defaults },
 let revealed = false,
   frame = 0,
   serial = 0;
+const refill = createRefill(schedule);
 const cards = new Map<HTMLElement, Card>();
 const buttons = new Map<HTMLElement, HTMLButtonElement>();
 const grids = new Set<HTMLElement>();
@@ -31,7 +33,12 @@ for (const [name, path] of [
   link.href = path;
   nav.append(link);
 }
-bar.append(title, counts, warning, nav, toggle, expand, details);
+const more = tag("button", "继续补充");
+more.onclick = () => {
+  refill.reset();
+  schedule();
+};
+bar.append(title, counts, warning, nav, toggle, expand, more, details);
 details.hidden = true;
 expand.onclick = () => {
   details.hidden = !details.hidden;
@@ -47,7 +54,7 @@ function clearGrid(el: HTMLElement) {
   grids.delete(el);
 }
 function clearCard(el: HTMLElement) {
-  el.classList.remove("brw-filtered");
+  el.classList.remove("brw-filtered", "brw-measure");
   const btn = buttons.get(el);
   if (btn) detach(btn);
   buttons.delete(el);
@@ -60,12 +67,16 @@ function setShadow(next: ShadowRoot | null) {
   revealed = false;
   if (shadow) {
     styleBewly(shadow, false);
+    shadow.removeEventListener("scroll", afterScroll, true);
     shadow.removeEventListener("scroll", dismiss, true);
   }
   shadow = next;
+  shadow?.addEventListener("scroll", afterScroll, true);
   shadow?.addEventListener("scroll", dismiss, true);
 }
 function reset() {
+  clearTimeout(scrollTimer);
+  refill.reset();
   shadowObserver.disconnect();
   clearTimeout(retry);
   setShadow(null);
@@ -131,6 +142,7 @@ function render() {
       root.style.setProperty("--brw-cols", String(settings.columns));
     }
   if (!cards.size) {
+    refill.reset();
     report = emptyReport(bewly && !bewly.recommended ? "otherTab" : "empty");
     report.environment = bewly?.name ?? "";
     bar.remove();
@@ -170,9 +182,17 @@ function render() {
   // Read after all writes. A site's !important style can override the extension.
   if (!revealed)
     result.hidden = matched.filter(
-      (el) => getComputedStyle(el).display === "none",
+      (el) =>
+        getComputedStyle(el).display === "none" ||
+        (el.classList.contains("brw-measure") &&
+          getComputedStyle(el).visibility === "hidden"),
     ).length;
   coverage(result, settings, [...cards.values()]);
+  result.refill = refill.update(
+    cards,
+    settings.enabled && result.hidden > 0,
+    result.environment,
+  );
   report = result;
   if (bewly) return;
   const root = roots.values().next().value!;
@@ -186,12 +206,15 @@ function render() {
     counts,
     `扫描 ${result.scanned}　命中 ${result.matched}　已隐藏 ${result.hidden}`,
   );
+  more.hidden = result.refill !== "stalled" && result.refill !== "limit";
   const miss = result.missing.length
     ? `字段识别不足：${result.missing.join("、")}`
     : "";
   setText(
     warning,
-    revealed || result.hidden < result.matched ? status(result) : miss,
+    revealed || result.hidden < result.matched
+      ? status(result)
+      : refillLabels[result.refill] || miss,
   );
   warning.hidden = !warning.textContent;
   toggle.hidden = !revealed && !result.matched;
@@ -310,6 +333,7 @@ async function refresh() {
     const next = await load();
     if (token !== serial) return;
     const changed = settings.mode !== next.mode;
+    refill.reset();
     settings = next;
     decide = compile(settings);
     if (changed || report.state !== "ready") navigate();
@@ -325,12 +349,13 @@ async function refresh() {
   }
 }
 chrome.runtime.onMessage.addListener((m, _, respond) => {
-  if (m?.type !== "brw-status" && m?.type !== "brw-reveal") return;
+  if (!["brw-status", "brw-reveal", "brw-refill"].includes(m?.type)) return;
   if (
     report.state === "ready" ||
     report.state === "empty" ||
     report.state === "otherTab"
   ) {
+    if (m.type === "brw-refill") refill.reset();
     if (m.type === "brw-reveal" && report.state === "ready")
       revealed = !revealed;
     run();
@@ -340,6 +365,18 @@ chrome.runtime.onMessage.addListener((m, _, respond) => {
 chrome.storage.onChanged.addListener((_, area) => {
   if (area === "local") void refresh();
 });
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) refill.pause();
+  else if (home() && settings.mode !== "original") schedule();
+});
+let scrollTimer = 0;
+function afterScroll(event: Event) {
+  if (!event.isTrusted || !report.hidden || !settings.enabled) return;
+  clearTimeout(scrollTimer);
+  scrollTimer = window.setTimeout(schedule, 200);
+}
+window.addEventListener("scroll", afterScroll);
+window.addEventListener("resize", afterScroll);
 window.addEventListener("popstate", navigate);
 window.addEventListener("pageshow", (e) => {
   if (e.persisted) void refresh();

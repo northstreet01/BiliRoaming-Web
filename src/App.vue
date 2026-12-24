@@ -8,6 +8,7 @@ import {
   type Group,
 } from "./filter.ts";
 import { load, save, edit } from "./storage.ts";
+import { refillLabels } from "./refill.ts";
 import { emptyReport, status } from "./report.ts";
 const popup = location.pathname === "/popup.html";
 const s = ref({ ...defaults }),
@@ -201,6 +202,16 @@ function options() {
         </div>
       </section>
       <template v-if="report.state === 'ready'">
+        <div class="result" v-if="report.refill && report.refill !== 'idle'">
+          <span>{{ refillLabels[report.refill] }}</span>
+          <button
+            v-if="report.refill !== 'loading'"
+            class="link"
+            @click="query('brw-refill')"
+          >
+            继续补充
+          </button>
+        </div>
         <p v-if="!s.enabled" class="hint">
           {{ s.ads ? "推荐过滤已停用，仍单独去除推广。" : "推荐过滤已暂停。" }}
         </p>

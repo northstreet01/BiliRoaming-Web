@@ -81,6 +81,11 @@ export function readBewly(el: HTMLElement): Card {
 const sheet = new CSSStyleSheet();
 sheet.replaceSync(`
   .brw-filtered {display:none!important}
+  .video-card-slot.brw-filtered.brw-measure {
+    display:block!important;visibility:hidden!important;position:absolute!important;
+    height:1px!important;width:1px!important;overflow:hidden!important;pointer-events:none!important
+  }
+  .video-card-slot.brw-filtered.brw-measure > * { display:none!important }
   .video-card.brw-host {position:relative}
   .brw-host > .brw-more {position:absolute;top:8px;left:8px;z-index:20;opacity:0;pointer-events:none;
     background:#171a30bc;color:white;border:1px solid #ffffff40;border-radius:8px;

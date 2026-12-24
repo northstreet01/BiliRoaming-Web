@@ -1,12 +1,12 @@
 {
   "name": "biliroaming-web",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "scripts": {
     "build": "vue-tsc --noEmit && node build.mjs",
     "test": "node --test tests/*.test.mjs",
-    "smoke": "node tests/smoke.mjs",
+    "smoke": "node tests/smoke.mjs && node tests/refill.mjs",
     "live": "node tests/live.mjs"
   },
   "engines": {

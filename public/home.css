@@ -233,3 +233,10 @@
   background: var(--bew-fill-2, #fff0f5);
   color: var(--bew-theme-color, #cf3966);
 }
+
+/* Only the empty pagination marker is repositioned, never the feed or viewport. */
+.load-more-anchor[style*="--brw-loader-offset"] {
+  translate: 0 var(--brw-loader-offset) !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
