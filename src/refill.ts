@@ -197,7 +197,7 @@ export function createRefill(schedule: () => void) {
         ? !!control
         : page === "popular" || !!(viewport || anchor || cat);
     if (!hasLoader && !root) return "unavailable";
-    if (state === "limit" || state === "stalled") return state;
+    if (state === "limit") return state;
     if (!root) {
       root = grid;
       started = now;
@@ -214,6 +214,11 @@ export function createRefill(schedule: () => void) {
         if (el.parentElement === grid && !c.ad && !c.live && !c.kind && c.video)
           batch.add(c.video);
       const progress = [...batch].some((id) => !seen.has(id));
+      // A late response may resume this round, never renew its budget.
+      if (state === "stalled") {
+        if (!hasLoader || !progress) return state;
+        state = "loading";
+      }
       if (!hasLoader || (attempts && !progress)) {
         if (page === "related" && !control && progress) return "unavailable";
         // An anchor may temporarily disappear while a batch is in flight.

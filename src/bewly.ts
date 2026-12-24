@@ -1,5 +1,5 @@
 import { labels } from "./pages.ts";
-import { pageZone } from "./zones.ts";
+import { pageZone, zoneFor } from "./zones.ts";
 import { videoId, cardKind } from "./metadata.ts";
 import { duration, playCount, type Card } from "./filter.ts";
 
@@ -71,6 +71,9 @@ export function readBewly(el: HTMLElement): Card {
   const time =
     text(".video-card-cover-stats__item--duration") ??
     text('[class~="group/cover"] > [pos~="bottom-0"][pos~="right-0"]');
+  // Explicit v2 IDs only. Legacy tid and the mixed priority-2 tags are not zones.
+  const tid = card.dataset.tidV2 ?? el.dataset.tidV2;
+  const zone = tid && /^\d{4}$/.test(tid) ? zoneFor(Number(tid)) : undefined;
   const fields = labels(card);
   const href = card.querySelector<HTMLAnchorElement>(titleLink)?.href;
   return {
@@ -83,11 +86,14 @@ export function readBewly(el: HTMLElement): Card {
       : undefined,
     // Cat priority 1 is args.rname. Priority 2 mixes tags with recommendation
     // text, so only read the distinct legacy BewlyBewly reason badge.
-    ...pageZone(
-      card.dataset.rname?.trim() ||
-        card.dataset.categoryName?.trim() ||
-        text('a.video-card-meta__chip[data-meta-priority="1"]'),
-    ),
+    ...(zone ??
+      pageZone(
+        card.dataset.rname?.trim() ||
+          card.dataset.categoryName?.trim() ||
+          text('.video-card-meta__chip[data-meta-priority="1"]') ||
+          el.dataset.rname?.trim() ||
+          el.dataset.categoryName?.trim(),
+      )),
     reason:
       fields.reason ||
       text(
@@ -144,6 +150,7 @@ export function bewlyChanged(
       if (
         r.attributeName === "class" &&
         node !== el &&
+        !node.hasAttribute("data-meta-priority") &&
         !node.matches(
           ".video-card,.channel-name,.cover-stat-view,.video-card-cover-stats__item--duration",
         )

@@ -40,7 +40,7 @@ try {
     if (url === root)
       return route.fulfill({
         contentType: "text/html;charset=utf-8",
-        body: `<style>.feed-card{height:96px;display:block}h3{padding-left:150px}</style><div class="container">${card(1, 1, 11) + card(2, 1, 11) + card(3, 2, 22)}</div>`,
+        body: `<style>.bili-video-card{position:relative}.feed-card{height:96px;display:block}h3{padding-left:150px}</style><div class="container">${card(1, 1, 11) + card(2, 1, 11) + card(3, 2, 22)}</div>`,
       });
     const headers = await req.allHeaders();
     calls.push([url, headers.cookie, headers.referer]);
@@ -50,6 +50,12 @@ try {
     if (params.has("mid"))
       return response(route, {
         card: { mid: params.get("mid"), level_info: { current_level: 2 } },
+      });
+    if (aid === 21) return response(route, { View: { aid } });
+    if (aid === 22) return route.abort();
+    if (aid === 23)
+      return response(route, {
+        View: { aid, owner: { mid: 1000 }, tid_v2: 2071 },
       });
     if (aid === 3 || aid === 5)
       await new Promise((resolve) => slow.set(aid, resolve));
@@ -99,6 +105,19 @@ try {
   await page.bringToFront();
   await page.waitForTimeout(300);
   assert.equal(calls.length, 0);
+  const menu = page.locator(".brw-menu");
+  const openDiagnostic = async (n) => {
+    await page.locator(`#c${n}`).hover();
+    await page.locator(`#c${n} .brw-more`).click();
+    await menu.locator("summary").click();
+    await menu.locator(".brw-verdict").waitFor();
+  };
+  await openDiagnostic(1);
+  await menu.getByText("暂时保留 · 部分条件未判断").waitFor();
+  await menu.getByText("缺少分区，对应条件无法判断。").waitFor();
+  assert.ok(!(await menu.textContent()).includes("游戏"));
+  assert.equal(calls.length, 0);
+  await page.keyboard.press("Escape");
   await clickLookup();
   await visible(1, false);
   await visible(2, false);
@@ -109,7 +128,20 @@ try {
     calls.map((x) => x[0]),
     [api + "view/detail?aid=1", api + "view/detail?aid=2"],
   );
-  await set({ zones: "", minLevel: 4 });
+  await page.getByText("临时显示", { exact: true }).click();
+  await visible(1, true);
+  await page.locator("#c1").evaluate((el) => (el.dataset.playCount = "12843"));
+  await openDiagnostic(1);
+  await menu.getByText("临时显示 · 首个命中：分区").waitFor();
+  await menu.getByText("游戏 / 射击游戏 · 公开补查").waitFor();
+  await menu.getByText("12,843 · 精确 · 卡片").waitFor();
+  await menu.screenshot({ path: "output/playwright/diagnosis.png" });
+  await set({ zones: "", minViews: 99999 });
+  await menu.getByText("临时显示 · 首个命中：播放量").waitFor();
+  assert.ok(!(await menu.textContent()).includes("99999"));
+  await page.keyboard.press("Escape");
+  await page.getByText("恢复过滤", { exact: true }).click();
+  await set({ zones: "", minLevel: 4, minViews: 0 });
   await visible(1, true);
   await visible(3, false);
   await set({ minLevel: 0 });
@@ -125,11 +157,14 @@ try {
   await set({ zones: "射击" });
   await insert(card(4, 3, 33));
   await until(() => slow.has(3));
+  await openDiagnostic(4);
+  await menu.locator(".brw-field").filter({ hasText: "补查中" }).waitFor();
   await page.locator("#c4 h3 a").evaluate((a) => (a.href = "/video/av4"));
   await page
     .locator('#c4 a[href*="space."]')
     .evaluate((a) => (a.href = "https://space.bilibili.com/44"));
   await page.waitForTimeout(100);
+  await menu.waitFor({ state: "detached" });
   slow.get(3)();
   await until(() => calls.some(([u]) => u.endsWith("aid=4")));
   await page.waitForTimeout(180);
@@ -181,6 +216,24 @@ try {
   await visible(8, false);
   await visible(9, true);
   await visible(10, false);
+  const chip = page.locator("#c9 .video-card-meta__chip");
+  await chip.evaluate(
+    (n) =>
+      (n.outerHTML =
+        '<span class="video-card-meta__chip" data-meta-priority="1">舞蹈</span>'),
+  );
+  await visible(9, false);
+  await chip.evaluate((n) => (n.dataset.metaPriority = "2"));
+  await visible(9, true);
+  await page.locator("#c9").evaluate((n) => (n.dataset.rname = "舞蹈"));
+  await visible(9, false);
+  await page.locator("#c9").evaluate((n) => delete n.dataset.rname);
+  await visible(9, true);
+  await set({ zones: "知识" });
+  await page.locator("#c9").evaluate((n) => (n.dataset.tidV2 = "2084"));
+  await visible(9, false);
+  await page.locator("#c9").evaluate((n) => delete n.dataset.tidV2);
+  await visible(9, true);
   await page
     .locator("#c9 h3 a")
     .evaluate((a) => (a.textContent = "射击   样本"));
@@ -277,6 +330,37 @@ try {
     [api + "view/detail?aid=15", api + "view/detail?aid=16"],
   );
   console.log("PASS asynchronous zone rejection resumes the same refill round");
+  await set({ lookup: false, zones: "射击游戏" });
+  await page.goto(root);
+  await page.locator(".brw-bar").waitFor();
+  await page
+    .locator(".container")
+    .evaluate(
+      (n, h) => (n.innerHTML = h),
+      card(21, 21, 231).replace(
+        'class="feed-card"',
+        'class="feed-card" data-rname="游戏"',
+      ) +
+        card(23, 23, 253) +
+        card(22, 22, 242),
+    );
+  await page.getByText("查看详情", { exact: true }).click();
+  const details = page.locator(".brw-details");
+  await details.filter({ hasText: "分区信息不足：未开启补全 3" }).waitFor();
+  const before = calls.length;
+  await set({ lookup: true });
+  for (const state of ["未返回字段 1", "资料冲突 1", "补查失败 1"])
+    await details.filter({ hasText: state }).waitFor();
+  await openDiagnostic(21);
+  await menu.getByText("缺少子分区，对应条件无法判断。").waitFor();
+  await menu.locator(".brw-field").filter({ hasText: "未返回字段" }).waitFor();
+  await page.keyboard.press("Escape");
+  await openDiagnostic(22);
+  await menu.locator(".brw-field").filter({ hasText: "补查失败" }).waitFor();
+  assert.equal(calls.length - before, 3);
+  console.log(
+    "PASS single-card diagnosis, zone failure, conflict, missing child and no diagnostic requests",
+  );
   console.log(
     "PASS offline lookup: privacy, dedup, thresholds, subzone, undo, recycling, opt-out, type filters, Cat chips",
   );

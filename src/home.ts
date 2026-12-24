@@ -16,7 +16,14 @@ import {
   isOpen,
   updateMenu,
 } from "./menu.ts";
-import { coverage, emptyReport, status, viewSummary } from "./report.ts";
+import {
+  coverage,
+  diagnose,
+  emptyReport,
+  status,
+  viewSummary,
+  zoneSummary,
+} from "./report.ts";
 let settings = { ...defaults },
   decide = compile(settings),
   report = emptyReport("loading");
@@ -194,7 +201,9 @@ function render() {
   result.scanned = cards.size;
   result.revealed = revealed;
   const matched: HTMLElement[] = [];
-  let opened: { btn: HTMLElement; card: Card } | undefined;
+  let opened:
+    | { btn: HTMLElement; card: Card; el: HTMLElement; reason: string }
+    | undefined;
   for (const [el, c] of cards) {
     const reason = decide(c);
     el.classList.toggle("brw-filtered", !!reason && !revealed);
@@ -217,7 +226,7 @@ function render() {
     }
     if (isOpen(btn)) {
       if (reason && !revealed) dismiss();
-      else opened = { btn, card: c };
+      else opened = { btn, card: c, el, reason };
     }
     btn.parentElement?.classList.add("brw-host");
     const mark = revealed && reason;
@@ -262,11 +271,17 @@ function render() {
       opened.card,
       !menuVideo
         ? ""
-        : !settings.lookup
-          ? `${zoneField}补全未开启`
-          : lookup.menuHint(menuVideo, result.lookup, zoneField),
+        : `${zoneField}：${lookup.detailState(opened.card, settings.lookup)}`,
+      diagnose(
+        settings,
+        opened.card,
+        raw.get(opened.el)!,
+        projected.get(opened.el)!,
+        opened.reason,
+        lookup,
+      ),
     );
-  coverage(result, settings, [...cards.values()]);
+  coverage(result, settings, [...cards.values()], lookup);
   result.refill = refill.update(
     cards,
     settings.enabled && result.hidden > 0,
@@ -305,9 +320,10 @@ function render() {
   const fields = Object.entries(result.fields)
     .map(([k, n]) => `${k} ${n}/${result.totals[k]}`)
     .join("　");
+  const zones = zoneSummary(result);
   setText(
     details,
-    `${reasons ? "命中原因：" + reasons : "尚未命中规则"}\n字段识别：${fields}\n${viewSummary(result)}\n本地补齐 ${result.reused} 张 · 本页补查 ${result.requests} 次\n缺失字段跳过对应条件。鼠标移到封面左上角，点 ••• 添加屏蔽。`,
+    `${reasons ? "命中原因：" + reasons : "尚未命中规则"}\n字段识别：${fields}\n${viewSummary(result)}${zones ? "\n" + zones : ""}\n本地补齐 ${result.reused} 张 · 本页补查 ${result.requests} 次\n缺失字段跳过对应条件。鼠标移到封面左上角，点 ••• 添加屏蔽。`,
   );
 }
 function run() {
@@ -393,6 +409,7 @@ function watch() {
           "href",
           "data-active",
           "data-meta-priority",
+          "data-tid-v2",
           "data-play-count",
           "data-category-name",
           "i-mingcute:cellphone-2-line",

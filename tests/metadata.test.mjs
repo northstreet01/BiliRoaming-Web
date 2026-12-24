@@ -79,6 +79,9 @@ test("错误视频或错误用户不能借用等级，未知分区和方向不�
   assert.equal(parseInfo(id, alt).category, undefined);
   assert.equal(parseInfo(id, alt).vertical, undefined);
   assert.equal(parseInfo(id, alt).uid, "789");
+  alt.View.tname_v2 = "射击游戏";
+  assert.equal(parseInfo(id, alt).category, "游戏");
+  assert.equal(parseInfo(id, alt).subcategory, "射击游戏");
   alt.View.tname_v2 = "新分区";
   assert.equal(parseInfo(id, alt).category, "新分区");
 });

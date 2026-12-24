@@ -98,6 +98,7 @@ try {
   await settings.screenshot({ path: shot("settings"), fullPage: true });
   await page.bringToFront();
   await popup.getByText("部分规则缺少数据").waitFor();
+  await popup.getByText("分区信息不足：未开启补全 3").waitFor();
   await popup.locator(".popup").screenshot({ path: shot("popup") });
   await popup.getByText("临时显示").click();
   await counts(5, 3, 0);
@@ -209,6 +210,19 @@ try {
   await slot.hover();
   await slot.locator(".brw-more").click();
   await menu.getByText("776", { exact: true }).waitFor();
+  await menu.locator("summary").click();
+  await menu.getByText("缺少等级、分区，对应条件无法判断。").waitFor();
+  await slot.evaluate((n) => (n.dataset.categoryName = "应试教育"));
+  await menu.getByText("知识 / 应试教育 · 卡片").waitFor();
+  await slot.evaluate((n) => (n.dataset.categoryName = "射击游戏"));
+  await slot.waitFor({ state: "hidden" });
+  await menu.waitFor({ state: "detached" });
+  await slot.evaluate((n) => delete n.dataset.categoryName);
+  await slot.waitFor();
+  await slot.hover();
+  await slot.locator(".brw-more").click();
+  await menu.locator("summary").waitFor();
+  assert.equal(await menu.locator("details[open]").count(), 0);
   await slot
     .locator(".channel-name")
     .evaluate((n) => (n.href = "https://space.bilibili.com/777"));

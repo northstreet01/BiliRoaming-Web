@@ -11,7 +11,7 @@ import { exportRules, importRules, ruleCount } from "./backup.ts";
 import { load, save, edit } from "./storage.ts";
 import { zoneGroups } from "./zones.ts";
 import { refillLabels } from "./refill.ts";
-import { emptyReport, status, viewSummary } from "./report.ts";
+import { emptyReport, status, viewSummary, zoneSummary } from "./report.ts";
 const popup = location.pathname === "/popup.html";
 const s = ref({ ...defaults }),
   loaded = ref(false),
@@ -324,6 +324,9 @@ function options() {
             ></em></i
           ><span>{{ report.fields[name] }} / {{ report.totals[name] }}</span>
         </div>
+        <p class="play-summary" v-if="zoneSummary(report)">
+          {{ zoneSummary(report) }}
+        </p>
         <div class="result" v-if="report.lookup">
           <span>{{ report.lookup }}</span>
           <button

@@ -59,7 +59,9 @@ export function createLookup(schedule: () => void) {
   let stopped = "";
   let zoneRules = "";
   const needsChild = new Set<string>();
+  const queue = new Set<string>();
   function pause() {
+    queue.clear();
     clearTimeout(timer);
     running?.controller.abort();
     running = undefined;
@@ -120,12 +122,12 @@ export function createLookup(schedule: () => void) {
     if (key.startsWith("up:")) levels.set(key.slice(3), info?.level);
     else videos.set(key, info);
     if (info?.uid && info.level != null) levels.set(info.uid, info.level);
-    if (info) consecutive = 0;
+    if (info && Object.keys(info).length) consecutive = 0;
     else {
-      failures++;
+      if (!info) failures++;
       consecutive++;
       next = performance.now() + 2000 * consecutive;
-      if (!stopped && consecutive >= 3) stopped = "连续失败，已停止补全";
+      if (!stopped && consecutive >= 3) stopped = "连续未取得资料，已停止补全";
     }
     schedule();
   }
@@ -136,6 +138,20 @@ export function createLookup(schedule: () => void) {
     list = false,
   ) {
     clearTimeout(timer);
+    queue.clear();
+    // A page badge may supply only the parent. Only request the missing
+    // child when a keyword could match one of this parent's subzones.
+    if (zoneRules !== s.zones) {
+      zoneRules = s.zones;
+      needsChild.clear();
+      const terms = lines(zoneRules);
+      for (const { name, children } of zoneGroups)
+        if (
+          !terms.some((term) => name.includes(term)) &&
+          children.some((child) => terms.some((term) => child.includes(term)))
+        )
+          needsChild.add(name);
+    }
     if (!s.lookup || !s.enabled || s.mode === "original") {
       clearCache();
       return "";
@@ -145,20 +161,7 @@ export function createLookup(schedule: () => void) {
       return "";
     }
     if (stopped) return stopped;
-    // A page badge may supply only the parent. Only request the missing
-    // child when a keyword could match one of this parent's subzones.
-    if (zoneRules !== s.zones) {
-      zoneRules = s.zones;
-      needsChild.clear();
-      const terms = lines(zoneRules);
-      for (const { name, children } of zoneGroups)
-        if (
-          children.some((child) => terms.some((term) => child.includes(term)))
-        )
-          needsChild.add(name);
-    }
     const zones = !!s.zones.trim();
-    const queue = new Set<string>();
     if (menu && !videos.has(menu)) queue.add(menu);
     const pending: {
       key: string;
@@ -187,9 +190,7 @@ export function createLookup(schedule: () => void) {
           el.classList.contains("brw-filtered")
         )
           continue;
-        const needZone =
-          zones &&
-          (!c.category || (!c.subcategory && needsChild.has(c.category)));
+        const needZone = zones && zoneGap(c);
         const detail =
           (needZone ||
             needsViewCheck(s, c) ||
@@ -232,12 +233,30 @@ export function createLookup(schedule: () => void) {
   function more() {
     if (!stopped && spent >= LIMIT) spent = 0;
   }
-  function menuHint(video: string, status: string, field: string) {
-    return videos.has(video)
-      ? `未取得${field}`
-      : status.startsWith("正在")
-        ? `正在识别${field}…`
-        : status;
+  function zoneGap(c: Card) {
+    if (!c.category) return "分区";
+    if (!c.subcategory && needsChild.has(c.category)) return "子分区";
+    return "";
+  }
+  // Inspect a single video after update(); a profile request is not a video query.
+  function detailState(c: Card, enabled: boolean) {
+    const id = c.video;
+    if (!id) return "无视频 ID";
+    if (!enabled) return "未开启补全";
+    if (videos.has(id)) {
+      const info = videos.get(id);
+      if (!info) return "补查失败";
+      if (
+        (info.uid && c.uid && info.uid !== c.uid) ||
+        (info.category && c.category && info.category !== c.category)
+      )
+        return "资料冲突";
+      return "未返回字段";
+    }
+    if (running?.key === id) return "补查中";
+    if (stopped) return "已停止补全";
+    if (spent >= LIMIT) return "已达上限";
+    return queue.has(id) ? "排队中" : "未补查";
   }
   return {
     update,
@@ -246,7 +265,8 @@ export function createLookup(schedule: () => void) {
     clearCache,
     pause,
     more,
-    menuHint,
+    zoneGap,
+    detailState,
     get requests() {
       return requests;
     },

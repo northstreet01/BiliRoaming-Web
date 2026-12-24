@@ -1,4 +1,4 @@
-import { zoneFor } from "./zones.ts";
+import { pageZone, zoneFor } from "./zones.ts";
 import type { Card } from "./filter.ts";
 
 export function videoId(href?: string) {
@@ -80,7 +80,7 @@ export function parseInfo(key: string, data?: Payload): Info | undefined {
   const name = typeof v.tname_v2 === "string" ? v.tname_v2.trim() : "";
   const zone =
     zoneFor(v.tid_v2) ??
-    (name && name.length <= 40 ? { category: name } : undefined);
+    (name && name.length <= 40 ? pageZone(name) : undefined);
   const n = level(data?.Card?.card, uid);
   const { width: w, height: h, rotate } = v.dimension ?? {};
   let vertical: boolean | undefined;
@@ -121,6 +121,8 @@ export function parseInfo(key: string, data?: Payload): Info | undefined {
       ...(views != null ? { views } : {}),
       ...(seconds != null ? { seconds } : {}),
     };
+  // The video identity was valid, even though every requested field was absent.
+  return {};
 }
 export class Refused extends Error {}
 export async function fetchInfo(key: string, signal: AbortSignal) {

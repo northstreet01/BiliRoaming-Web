@@ -159,6 +159,15 @@ try {
   await page.waitForTimeout(5500);
   assert.equal(await loads(), 1);
   assert.equal((await report()).refill, "stalled");
+  // A late batch can arrive after the stall notice. A recycled ID isn't progress.
+  await page.locator("#item2 h3 a").evaluate((a) => (a.href = "/video/av3"));
+  await page.waitForTimeout(200);
+  assert.equal((await report()).refill, "stalled");
+  assert.equal(await loads(), 1);
+  await page.locator("#item2 h3 a").evaluate((a) => (a.href = "/video/av888"));
+  await page.waitForFunction(() => window.loads === 2, null, { timeout: 2000 });
+  assert.equal((await report()).refill, "loading");
+  console.log("PASS stalled round resumes only on a new video ID");
   await fixture("native", "reject");
   for (let i = 0; i < 15; i++) {
     await page.waitForTimeout(600);

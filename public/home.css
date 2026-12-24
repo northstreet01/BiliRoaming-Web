@@ -234,6 +234,43 @@
   color: var(--bew-theme-color, #cf3966);
 }
 
+.brw-diagnosis {
+  margin-top: 5px;
+  border-top: 1px solid var(--bew-fill-2, #edf0f6);
+  padding: 0 10px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.brw-diagnosis summary {
+  padding: 10px 0 5px;
+  cursor: pointer;
+  color: var(--bew-theme-color, #bd365e);
+  font-weight: 600;
+  list-style: revert;
+}
+.brw-diagnosis .brw-verdict {
+  font-size: 13px;
+  font-weight: 600;
+  padding: 4px 0;
+}
+.brw-diagnosis .brw-field {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 0;
+  font-variant-numeric: tabular-nums;
+}
+.brw-field span:first-child {
+  flex: none;
+  color: var(--bew-text-2, #656b81);
+}
+.brw-diagnosis .brw-note {
+  margin: 6px 0 3px;
+  padding: 8px 10px;
+  background: var(--bew-fill-2, #f4f6fa);
+  border-radius: 8px;
+}
+
 /* Only the empty pagination marker is repositioned, never the feed or viewport. */
 .load-more-anchor[style*="--brw-loader-offset"] {
   translate: 0 var(--brw-loader-offset) !important;

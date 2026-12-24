@@ -1,5 +1,7 @@
 import { groups, type Card, type Group } from "./filter.ts";
+import type { diagnose } from "./report.ts";
 import { edit } from "./storage.ts";
+type Diagnosis = ReturnType<typeof diagnose>;
 export function tag<K extends keyof HTMLElementTagNameMap>(
   name: K,
   text = "",
@@ -55,16 +57,22 @@ async function add(g: Group, value: string) {
     message(e instanceof Error ? e.message : "未保存，请刷新重试");
   }
 }
-let displayed = "";
+let displayed = "",
+  expanded = false;
 export function isOpen(button: HTMLElement) {
   return anchor === button;
 }
-export function updateMenu(button: HTMLElement, c: Card, hint: string) {
+export function updateMenu(
+  button: HTMLElement,
+  c: Card,
+  hint: string,
+  diagnosis?: Diagnosis,
+) {
   if (anchor !== button) return;
-  const signature = JSON.stringify([c, hint]);
+  const signature = JSON.stringify([c, hint, diagnosis]);
   if (displayed === signature) return;
   displayed = signature;
-  draw(button, c, hint);
+  draw(button, c, hint, diagnosis);
 }
 function open(button: HTMLElement, c: Card) {
   if (anchor === button) {
@@ -72,10 +80,21 @@ function open(button: HTMLElement, c: Card) {
     return;
   }
   anchor = button;
+  expanded = false;
   displayed = "";
   updateMenu(button, c, "");
 }
-function draw(button: HTMLElement, c: Card, hint: string) {
+function position(button: HTMLElement) {
+  const r = button.getBoundingClientRect();
+  menu.style.left = `${Math.max(8, Math.min(innerWidth - menu.offsetWidth - 12, r.left))}px`;
+  menu.style.top = `${Math.max(8, Math.min(innerHeight - menu.offsetHeight - 12, r.bottom + 6))}px`;
+}
+function draw(
+  button: HTMLElement,
+  c: Card,
+  hint: string,
+  diagnosis?: Diagnosis,
+) {
   menu.replaceChildren(
     tag("strong", "漫游屏蔽"),
     tag(
@@ -101,6 +120,34 @@ function draw(button: HTMLElement, c: Card, hint: string) {
     if (value) option(g, value, g.label);
     if (g.key === "zones" && c.subcategory) option(g, c.subcategory, "子分区");
   }
+  if (diagnosis) {
+    const details = tag("details", "", "brw-diagnosis");
+    const summary = tag("summary", "过滤诊断");
+    const content = tag("div");
+    function show(d: Diagnosis) {
+      content.replaceChildren();
+      if (!expanded) return;
+      content.append(tag("div", d.verdict, "brw-verdict"));
+      for (const [label, value] of d.rows) {
+        const row = tag("div", "", "brw-field");
+        row.append(tag("span", label), tag("span", value));
+        content.append(row);
+      }
+      if (d.note) content.append(tag("div", d.note, "brw-note"));
+    }
+    summary.onclick = (e) => {
+      e.preventDefault();
+      if (!e.isTrusted || anchor !== button) return;
+      details.open = expanded = !expanded;
+      show(diagnosis);
+      position(button);
+      if (expanded) menu.scrollTop = menu.scrollHeight;
+    };
+    details.open = expanded;
+    show(diagnosis);
+    details.append(summary, content);
+    menu.append(details);
+  }
   menu.removeAttribute("style");
   if (button.getRootNode() instanceof ShadowRoot) {
     const theme = getComputedStyle(button);
@@ -114,9 +161,7 @@ function draw(button: HTMLElement, c: Card, hint: string) {
       menu.style.setProperty(key, theme.getPropertyValue(key));
   }
   document.body.append(menu);
-  const r = button.getBoundingClientRect();
-  menu.style.left = `${Math.max(8, Math.min(innerWidth - menu.offsetWidth - 12, r.left))}px`;
-  menu.style.top = `${Math.max(8, Math.min(innerHeight - menu.offsetHeight - 12, r.bottom + 6))}px`;
+  position(button);
   menu.tabIndex = -1;
   menu.focus({ preventScroll: true });
 }

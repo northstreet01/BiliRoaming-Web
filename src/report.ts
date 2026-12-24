@@ -1,3 +1,4 @@
+import type { createLookup } from "./lookup.ts";
 import type { RefillState } from "./refill.ts";
 import {
   needsViewCheck,
@@ -27,6 +28,7 @@ export function emptyReport(
     reused: 0,
     requests: 0,
     plays: { exact: 0, estimated: 0, missing: 0, deferred: 0 },
+    zoneGaps: {} as Record<string, number>,
     kept: 0,
     matched: 0,
     hidden: 0,
@@ -38,16 +40,40 @@ export function emptyReport(
   };
 }
 export type Report = ReturnType<typeof emptyReport>;
-export function coverage(report: Report, s: Settings, cards: Card[]) {
+type ZoneStatus = Pick<
+  ReturnType<typeof createLookup>,
+  "zoneGap" | "detailState"
+>;
+export function coverage(
+  report: Report,
+  s: Settings,
+  cards: Card[],
+  lookup?: ZoneStatus,
+) {
   const content = cards.filter((c) => !isEntry(c));
   const videos = content.filter((c) => !c.ad && !c.live && !c.kind);
+  const missing: string[] = [];
+  let missingChild = 0;
+  const checkZones = lookup && s.enabled && !!s.zones.trim();
   for (const c of videos) {
+    if (checkZones) {
+      const gap = lookup.zoneGap(c);
+      if (gap) {
+        if (gap === "子分区") missingChild++;
+        const state = lookup.detailState(c, s.lookup);
+        report.zoneGaps[state] = (report.zoneGaps[state] ?? 0) + 1;
+      }
+    }
     if (c.views == null) report.plays.missing++;
     else if (!c.rounded) report.plays.exact++;
     else {
       report.plays.estimated++;
       if (needsViewCheck(s, c)) report.plays.deferred++;
     }
+  }
+  if (missingChild) {
+    missing.push("子分区");
+    report.missing.push(`所需子分区缺失 ${missingChild} 张`);
   }
   const fields: [keyof Card, string, boolean][] = [
     ["views", "播放量", !!s.minViews],
@@ -75,9 +101,18 @@ export function coverage(report: Report, s: Settings, cards: Card[]) {
     const count = eligible.filter((c) => c[field] != null).length;
     report.totals[label] = eligible.length;
     report.fields[label] = count;
-    if (active && s.enabled && count < eligible.length)
+    if (active && s.enabled && count < eligible.length) {
+      missing.push(label);
       report.missing.push(`${label} ${count}/${eligible.length}`);
+    }
   }
+  return missing;
+}
+export function zoneSummary({ zoneGaps }: Report) {
+  const text = Object.entries(zoneGaps ?? {})
+    .map(([name, n]) => `${name} ${n}`)
+    .join(" · ");
+  return text ? `分区信息不足：${text}` : "";
 }
 export function viewSummary({ plays }: Report) {
   if (!plays) return "";
@@ -86,6 +121,69 @@ export function viewSummary({ plays }: Report) {
     `播放量：精确 ${exact} · 估算 ${estimated} · 缺失 ${missing}` +
     (deferred ? `\n${deferred} 张接近门槛，未按估算值屏蔽。` : "")
   );
+}
+// Reuse the actual first match and the report's applicability rules. Never
+// attach the user's keywords or thresholds to the page's DOM.
+export function diagnose(
+  s: Settings,
+  c: Card,
+  raw: Card,
+  local: Card,
+  reason: string,
+  lookup: ZoneStatus,
+) {
+  const single = emptyReport("ready");
+  const missing = coverage(single, s, [c], lookup);
+  const rows: [string, string][] = [];
+  function source(key: keyof Card) {
+    const same = (v: Card) =>
+      v[key] === c[key] && (key !== "views" || !!v.rounded === !!c.rounded);
+    return same(raw) ? "卡片" : same(local) ? "本地补齐" : "公开补查";
+  }
+  if (!c.live && !c.ad && !c.kind) {
+    const zone = [c.category, c.subcategory].filter(Boolean).join(" / ");
+    const detail = lookup.detailState(c, s.lookup);
+    rows.push([
+      "分区",
+      zone
+        ? `${zone} · ${source(c.subcategory ? "subcategory" : "category")}`
+        : detail,
+    ]);
+    if (s.zones.trim() && lookup.zoneGap(c) === "子分区")
+      rows.push(["子分区", detail]);
+    rows.push(
+      [
+        "UP 主等级",
+        c.level == null ? "未取得" : `Lv${c.level} · ${source("level")}`,
+      ],
+      [
+        "播放量",
+        c.views == null
+          ? "未取得"
+          : `${c.views.toLocaleString("zh-CN")} · ${c.rounded ? "估算" : "精确"} · ${source("views")}`,
+      ],
+    );
+    if (s.minSeconds || s.maxSeconds)
+      rows.push([
+        "时长",
+        c.seconds == null ? "未取得" : `${c.seconds} 秒 · ${source("seconds")}`,
+      ]);
+    if (s.vertical)
+      rows.push([
+        "画面",
+        c.vertical == null ? "未取得" : c.vertical ? "竖屏" : "横屏",
+      ]);
+  }
+  const note = [
+    missing.length ? `缺少${missing.join("、")}，对应条件无法判断。` : "",
+    single.plays.deferred ? "播放量接近门槛，暂不按估算值屏蔽。" : "",
+  ].join("");
+  const verdict = reason
+    ? `临时显示 · 首个命中：${reason}`
+    : note
+      ? "暂时保留 · 部分条件未判断"
+      : "保留 · 未命中规则";
+  return { verdict, rows, note };
 }
 export function status(r: Report) {
   switch (r.state) {
