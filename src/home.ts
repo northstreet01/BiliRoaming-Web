@@ -1,3 +1,4 @@
+import { clearPacking, packCat } from "./packing.ts";
 import { lists, pageType, readList } from "./pages.ts";
 import { createLocal, readFeed } from "./local.ts";
 import { createLookup } from "./lookup.ts";
@@ -98,6 +99,7 @@ function setShadow(next: ShadowRoot | null) {
   shadow?.addEventListener("scroll", dismiss, true);
 }
 function reset() {
+  clearPacking();
   cancelAnimationFrame(eagerFrame);
   eagerFrame = 0;
   review.reset();
@@ -198,6 +200,7 @@ function render() {
     review.reset();
   review.begin();
   if (!cards.size) {
+    clearPacking();
     review.finish();
     lookup.pause();
     if (bewly && !bewly.recommended) refill.reset();
@@ -250,6 +253,10 @@ function render() {
     setText(btn, mark ? `命中 · ${mark}` : "•••");
   }
   review.finish();
+  if (environment === "BewlyCat" && settings.enabled && !revealed)
+    packCat(roots);
+  else if (environment === "BewlyCat" || report.environment === "BewlyCat")
+    clearPacking();
   result.matched = matches.size;
   result.restored = restoredCards.size;
   // Read after all writes. A site's !important style can override the extension.
@@ -258,7 +265,8 @@ function render() {
     const style = getComputedStyle(el);
     if (
       style.display === "none" ||
-      (el.classList.contains("brw-measure") && style.visibility === "hidden")
+      (el.matches(".brw-measure,.brw-collapsed") &&
+        style.visibility === "hidden")
     )
       hidden.add(el);
   }
@@ -461,6 +469,8 @@ function watch() {
           "class",
           "href",
           "data-active",
+          "data-index",
+          "style",
           "data-meta-priority",
           "data-tid-v2",
           "data-play-count",
@@ -536,6 +546,7 @@ async function refresh() {
     if (token !== serial) return;
     const previousScope = scope();
     const modeChanged = settings.mode !== next.mode;
+    clearPacking();
     refill.reset();
     if (!next.lookup || !next.enabled) lookup.clearCache();
     else if (settings.verifyViews && !next.verifyViews) lookup.pause();

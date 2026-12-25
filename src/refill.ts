@@ -1,3 +1,4 @@
+import { cardBox } from "./packing.ts";
 import { isEntry, type Card } from "./filter.ts";
 
 export type RefillState = keyof typeof refillLabels;
@@ -32,11 +33,10 @@ function needsMore(
   scrollingDown: boolean,
 ) {
   const bounds = grid.getBoundingClientRect();
-  const bottom = Math.min(
-    innerHeight,
-    viewport?.getBoundingClientRect().bottom ?? innerHeight,
-  );
-  if (!bounds.width || bounds.top >= bottom || bottom <= 0) return false;
+  const clip = viewport?.getBoundingClientRect();
+  const bottom = Math.min(innerHeight, clip?.bottom ?? innerHeight);
+  const visibleHeight = bottom - Math.max(0, clip?.top ?? 0);
+  if (!bounds.width || bounds.top >= bottom || visibleHeight <= 0) return false;
   // Do not expand the side rail when reading comments below the player.
   if (page === "related" && bounds.bottom < 0) return false;
   let count = 0;
@@ -49,11 +49,13 @@ function needsMore(
       el.classList.contains("brw-filtered")
     )
       continue;
-    const rect = el.getBoundingClientRect();
+    const rect = cardBox(el).getBoundingClientRect();
     if (!rect.height || !rect.width) continue;
     if (page === "related" && ++count >= 5) return false;
+    // Give the page time to load and filter another batch while the last
+    // two rows are still visible. A short nested viewport needs less lead.
     const buffer = scrollingDown
-      ? Math.min(220, rect.height)
+      ? Math.min(visibleHeight * 0.75, rect.height * 2)
       : Math.min(100, rect.height / 3);
     if (rect.bottom >= bottom + (page === "home" ? buffer : 0)) return false;
   }
@@ -214,7 +216,7 @@ export function createRefill(schedule: () => void) {
         (!active ||
           [...restored].some((el) => {
             if (el.parentElement !== grid) return false;
-            const rect = el.getBoundingClientRect();
+            const rect = cardBox(el).getBoundingClientRect();
             return rect.bottom > 0 && rect.top < innerHeight;
           }));
       if (root && (temporary || (active && filtering))) {

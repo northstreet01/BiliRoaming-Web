@@ -1,3 +1,4 @@
+import { cardBox } from "./packing.ts";
 import { lines, needsViewCheck, type Card, type Settings } from "./filter.ts";
 import { zoneGroups } from "./zones.ts";
 import { fetchInfo, Refused, type Info } from "./metadata.ts";
@@ -19,7 +20,7 @@ export function pageLevels(cards: Iterable<Card>) {
 }
 
 function position(el: HTMLElement) {
-  const r = el.getBoundingClientRect();
+  const r = cardBox(el).getBoundingClientRect();
   const clip = el
     .closest("[data-overlayscrollbars-viewport]")
     ?.getBoundingClientRect();

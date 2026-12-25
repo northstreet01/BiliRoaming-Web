@@ -2,6 +2,7 @@
 import { chromium } from "playwright-core";
 import { resolve } from "node:path";
 import assert from "node:assert/strict";
+import { recycledFeed } from "./recycled.mjs";
 const dir = resolve("dist");
 const ctx = await chromium.launchPersistentContext("", {
   channel: "chromium",
@@ -139,6 +140,18 @@ try {
     console.log("filtered at first frame boundary", kind, firstPaint);
     assert.equal(firstPaint, 6);
   }
+  for (const grouped of [false, true]) {
+    await page.goto(url);
+    await recycledFeed(page, grouped);
+    assert.equal((await report()).environment, "BewlyCat");
+    await report("brw-reveal");
+    assert.equal(
+      await page
+        .locator(".brw-collapsed,.brw-packed,.brw-spacer,.brw-empty-spacer")
+        .count(),
+      0,
+    );
+  }
   await fixture("native", "duplicate");
   await page.waitForTimeout(5100);
   assert.equal(await loads(), 1);
@@ -161,6 +174,44 @@ try {
       ),
     );
     console.log("PASS refill", kind, r.scanned, r.hidden);
+    if (kind === "cat") continue;
+    const ids = () =>
+      page
+        .locator(".cards > div:not(.brw-filtered) h3 a")
+        .evaluateAll((links) => links.map((a) => a.pathname));
+    const initial = await ids();
+    await page.mouse.move(500, 250);
+    // Still more than a row left. Fetch ahead of the user, not after a blank screen.
+    await page.mouse.wheel(0, 75);
+    await page.waitForFunction(() => window.loads === 3, null, {
+      timeout: 2500,
+    });
+    await page.waitForTimeout(250);
+    const added = await ids();
+    assert.equal(added.length, 25);
+    assert.deepEqual(added.slice(0, 17), initial);
+    for (const n of [4, 5]) {
+      await page.mouse.wheel(0, 5000);
+      await page.waitForFunction((n) => window.loads >= n, n, {
+        timeout: 3000,
+      });
+      await page.waitForTimeout(250);
+      await page.mouse.wheel(0, -5000);
+      await page.waitForTimeout(300);
+      const current = await ids();
+      assert.deepEqual(current.slice(0, 25), added);
+      assert.equal(current.length, 1 + 8 * n);
+      assert.equal(
+        await page
+          .locator("#item1")
+          .evaluate((el) => el.getBoundingClientRect().top >= 0),
+        true,
+      );
+    }
+    console.log(
+      "PASS two scroll round trips, early append and retained order",
+      kind,
+    );
   }
   await fixture("native", "full");
   await page.waitForTimeout(1000);
