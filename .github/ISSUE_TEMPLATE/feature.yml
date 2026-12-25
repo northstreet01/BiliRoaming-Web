@@ -1,0 +1,22 @@
+name: 功能建议
+description: 提议新的筛选能力、交互或适配场景
+title: "[建议] "
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: 反馈会公开展示。请用虚构示例，不要上传真实名单、个人主页截图或规则备份。
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 在哪个页面遇到了什么不便？
+      placeholder: 例如在美化首页使用多条规则时，难以找到命中某条规则的视频。
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: 希望怎样操作，看到什么结果？
+      description: 如果涉及新规则，建议各举一个应隐藏和应保留的虚构例子。
+    validations:
+      required: true

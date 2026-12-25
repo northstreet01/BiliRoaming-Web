@@ -1,0 +1,28 @@
+BiliRoaming Web {version}｜电脑端 Chrome / Edge｜非官方扩展
+
+一、安装（不需要 GitHub 账号，也不需要编译）
+1. 将整个 ZIP 解压到一个打算长期保留的位置。不要直接在压缩包里打开文件。
+2. 在浏览器地址栏输入对应地址，按回车：
+   Chrome：chrome://extensions/
+   Edge：  edge://extensions/
+3. 打开「开发者模式」，点击「加载已解压的扩展程序」或「加载解压缩的扩展」。
+4. 选中解压出来的 BiliRoaming-Web 文件夹。该文件夹内应能直接看到 manifest.json。
+   如果提示找不到清单，一般是选到了外层目录，请再进入一层。
+5. 打开或刷新 https://www.bilibili.com/ ，从浏览器的扩展菜单找到 BiliRoaming Web。
+   安装后请保留 BiliRoaming-Web 文件夹，不要删除或移动。原 ZIP 可以删除。
+
+二、开始使用
+• 点击插件图标 →「推荐过滤器」，按自己的偏好设置最低播放量、UP 主等级、分区等。
+• 鼠标移到视频封面，点击左上角「•••」即可快捷添加屏蔽。点击插件图标可查看实际隐藏数量。
+• 支持 B 站原生首页，也支持 BewlyBewly / BewlyCat 的「个性推荐」，不用额外安装美化插件。
+• 若卡片没有分区或等级，默认会跳过对应条件。需要时可开启「公开数据补全」：
+  仅向 B 站发出相关视频 ID 或 UP 主 UID 的补查请求，不附带 Cookie 或屏蔽规则。
+• 安装包不包含个人规则。你的设置保存在本机浏览器中。
+
+三、以后升级
+用新版 BiliRoaming-Web 内的文件覆盖原目录，在扩展管理页点击「重新加载」，再刷新 B 站。
+为保留设置，请不要先卸载，也不要同时加载两份。
+
+更新与反馈：https://github.com/northstreet01/BiliRoaming-Web
+隐私说明：https://github.com/northstreet01/BiliRoaming-Web/blob/main/PRIVACY.md
+请勿在公开反馈中附带个人规则备份、登录信息或未经遮挡的截图。
